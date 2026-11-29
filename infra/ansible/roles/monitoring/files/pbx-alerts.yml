@@ -69,6 +69,36 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}: {{ $labels.mountpoint }} will be full within 6 hours at the current rate"
 
+      # The db nodes' Garage Volume (/var/lib/garage/data2) is NOT in node_exporter's filesystem
+      # metrics (only / is, checked 2026-11-29), so the disk alerts above never saw it: it filled
+      # unnoticed on 2026-11-26 (docs/incidents/2026-11-23-db-disks-full.md). Garage reports it.
+      - alert: GarageDiskLow
+        expr: 1 - garage_local_disk_avail{volume="data"} / garage_local_disk_total{volume="data"} > 0.70
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }}: Garage data volume is {{ $value | humanizePercentage }} full"
+          description: >-
+            Recordings (7-day retention) plateau at ~7 days of ingest. Over 70 %: check that the API's
+            retention job deletes, then grow the Volume in Clanode + resize2fs online (all three db nodes:
+            replication factor 3 = the same data on each). loadtest/diag/db-disk-forecast.py.
+
+      - alert: GarageDiskCritical
+        expr: 1 - garage_local_disk_avail{volume="data"} / garage_local_disk_total{volume="data"} > 0.85
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }}: Garage data volume is {{ $value | humanizePercentage }} full"
+          description: "At 100 % uploads fail and the ARI uploader's retry storm took the DB down on 2026-11-26."
+
+      # Net fill (writes minus retention deletes) says full within 3 days.
+      - alert: GarageDiskWillFill
+        expr: predict_linear(garage_local_disk_avail{volume="data"}[1d], 3 * 86400) < 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }}: Garage data volume full within 3 days at the last day's rate"
+
       - alert: MemoryLow
         expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
         for: 10m
@@ -476,11 +506,17 @@ groups:
       # Real customer calls (pbx-call-audio on each edge, from rtpengine's final stats): a leg where
       # the party got no audio from us, sent none, or got a different codec than it talks. The
       # course counts those as failed legs, and customers leave over them.
+      # A share, not "> 0": with the pbx nodes as Asterisk's side (--pbx-peer, 2026-11-25) every media
+      # node judges ~4,500 legs an hour, and a background ~0.2 % silent would fire almost constantly
+      # (docs/incidents/2026-11-25-call-audio-blind.md). 1 % of at least 50 legs in 15 min.
       - alert: CustomerCallAudioBad
-        expr: sum by (instance, verdict) (increase(pbx_call_audio_legs_total{test="false",verdict=~"format_mismatch|silent_from_party|silent_to_party"}[15m])) > 0
+        expr: |
+          (sum by (instance) (increase(pbx_call_audio_legs_total{test="false",verdict=~"format_mismatch|silent_from_party|silent_to_party"}[15m]))
+            / sum by (instance) (increase(pbx_call_audio_legs_total{test="false"}[15m])) > 0.01)
+          and sum by (instance) (increase(pbx_call_audio_legs_total{test="false"}[15m])) >= 50
         labels: { severity: warning }
         annotations:
-          summary: "{{ $value | humanize }} customer call leg(s) on {{ $labels.instance }} ended with {{ $labels.verdict }} in 15 min"
+          summary: "{{ $value | humanizePercentage }} of customer call legs on {{ $labels.instance }} had bad audio (silent or wrong codec) in 15 min"
           description: "On that edge: grep -v '\"verdict\":\"ok\"' /var/log/pbx/call-audio.jsonl | tail (Call-ID, peer, bytes per packet each way); then journalctl -u rtpengine-daemon and the SIP capture for that Call-ID."
 
       - alert: CallAudioCheckNotRunning

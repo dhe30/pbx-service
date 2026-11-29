@@ -330,6 +330,70 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   drains, restarts and re-enables the pending nodes one at a time (never more than one out; a node
   that doesn't drain within `MAX_WAIT_MIN` is enabled again unchanged). `DRY_RUN=1` shows the plan.
   `-e rtpengine_restart_now=true` restores the immediate restart for a node that carries no calls.
+- **Resizing an edge** (2026-11-28; edges are 1 vCPU / 2 GB and peak at their limit in Clanode).
+  A resize powers the VM off for minutes and there is no floating IP. So each entry point is moved
+  to the other edge first, and the edge is resized once nothing new arrives. Nothing restarts
+  except the drained edge itself. Who uses which edge:
+  - **Phones** (UDP and TLS): the Group tab's "SIP SRV Records" form has one row per service
+    (`_sip._udp` port 5060, `_sips._tcp` port 5061), each with an IP. The site publishes each SRV
+    pointing at a hostname whose A record is that IP: `sip1` while both rows share an IP; with
+    different IPs, `_sip._udp` → `sip1` and `_sips._tcp` → `sip2` (seen 2026-11-29). Both rows held
+    edge-2 from 11-23 (all ~2,450 TLS phones). Change the row's IP, never a hostname.
+  - **Website, API, browser softphone WSS:** the domain's A record, also on the Group tab
+    (edge-1; edge-1 is also `acme_edge` for cert renewal).
+  - **Carrier:** the DID provider's trunk group, both edges at priority 1. Two delivery paths: the
+    public one (130.245.136.142) goes to the chosen trunk's host and follows `edge-drain.yml`'s
+    priority change; the private one (10.0.2.214, since 11-24) ALWAYS lands on edge-2's private IP
+    (10.0.0.42), even for INVITEs addressed to edge-1 (checked 2026-11-29: ~75-90 new calls/min).
+    So edge-2 can't be drained of carrier calls from our side: a resize costs its calls in progress
+    plus ~2 min of private-path inbound calls, unless the course staff point that path elsewhere.
+  - **Asterisk** (staff rings, vendor legs): trunk `edge-a` first, then `edge-b`.
+  - **Calls in progress:** in-dialog requests follow the Record-Route of the edge that set the
+    call up.
+  - **Media** is on the media nodes, not the edges. The edges' rtpengine is set 0 and unused
+    since 11-15.
+
+  Off-peak (lowest ~03-10 UTC). Work from mon-1, which reaches every node over the private network.
+  Reach mon-1 through the edge that stays up (`ssh -J root@<other edge public IP> root@10.0.1.81`):
+  the inventory's ProxyJump and `remote.sh` go through edge-1.
+  1. Pre-checks. The other edge has the same `kamcmd cfg.get pbx media_rtp` and the same
+     `usrloc:location_contacts` (DMQ in sync), all pbx nodes `AP` in `kamcmd dispatcher.list`, and
+     its open-files limit is 65536.
+  2. On the Group tab, point what this edge serves at the other edge. Wait ≥ 20 min (TTL 600 s).
+     edge-1: "Server IP Address" (the domain's A record) → 130.245.136.155. edge-2: the SRV rows →
+     130.245.136.131, the UDP row first, then the TLS row. UDP phones follow DNS at their next
+     registration (2026-11-29: edge-2's REGISTERs fell from ~365/s to ~45/s within ~10 min of the
+     UDP row change). TLS phones only move when they open a new connection: some reconnect on their
+     own, the rest when it breaks. Kick those with one clean Kamailio restart on the edge being
+     drained, after the TLS row changed (`systemctl restart kamailio`: a restart on 11-23
+     reconnected all ~820 within 4 min; a freeze strands them). That restart is the one step that
+     costs calls (those with a TLS phone on this edge), so do it at the quietest time.
+  3. `ansible-playbook edge-drain.yml --ask-vault-pass -e drain=edge-1 -e check_only=true`, then
+     the same without `check_only`. On every pbx node the edge's trunk and vendor endpoints send to
+     the other edge (live `res_pjsip` reload). The carrier trunk of the drained edge gets priority
+     2. Don't run `site.yml --limit pbx` while an edge is drained: it renders pjsip without the
+     drain.
+  4. Watch the drained edge: `remote.sh <edge> sh loadtest/diag/edge-drain-watch.sh 70 30`.
+     `invite` should drop to ~0 within a minute, and `register` to ~0 once the phones have moved.
+     `bye`/`ack` are calls in progress; they last up to ~35 min, plus up to 30 min on hold.
+     Resize when they are ~0, or accept that the last few lose their hangup/hold. What remains is
+     DMQ and OPTIONS.
+  5. Clanode → Resize (8G = 4 vCPU / 8 GB / 64 GB disk; the root partition grows itself,
+     `x-systemd.growfs`). Wait for Running.
+  6. After the boot, check: `nproc`; the private IP is unchanged; SSH to the public IP works;
+     `kamailio`, `haproxy`, `pbx-dbproxy` and `nftables` are active; the open-files limit;
+     `usrloc:location_contacts` caught up with the other edge (DMQ sync on start);
+     `kamcmd dispatcher.list`; `kamcmd rtpengine.show all` (every media node `disabled: 0`).
+     A Kamailio restart is free now, while the edge is drained: e.g. `kamailio-config.yml
+     --limit <edge> -e apply=true` for a pending config (media set 3, `private_hops`).
+  7. Back: `edge-drain.yml -e drain=none` (trunks and carrier priorities back as they were), then
+     move the Group-tab record back if wanted.
+  edge-2 is the hard one, because it holds every phone (step 2 moves all of them). Use a separate
+  window, and watch the course's registration failures while UDP phones still send to edge-2.
+  Leave the phones on the edge they moved to afterwards: moving them back costs another TLS kick.
+  State 2026-11-29: edge-1 resized (4 vCPU) and holds every phone (both SRV rows) and the website;
+  edge-2 (1 vCPU) only carries the carrier's private path, at ~10 % CPU. Its resize was skipped
+  (see Carrier above); with edge-1 down, every phone would fail over to the small edge-2.
 
 ### 2.5 Testing
 
