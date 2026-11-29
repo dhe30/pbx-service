@@ -3,11 +3,19 @@
 ;
 ; Files: the stock "opsound" set, installed in u-law by the Asterisk build (menuselect
 ; MOH-OPSOUND-ULAW), so playing it needs no transcoding toward the PCMU-only trunks.
+;
+; Every hold starts at the beginning of the FIRST entry, so that one must be audible from its first
+; second: a caller can hold while an extension rings, and the extension then answers straight into
+; music on hold; a short call must not hear a silent intro. Loudness of the first seconds (dBFS,
+; 1 s windows): cold_day -22.6 -25.4 -24.4, morning_coffee -35.8 -29.4 -31.5, robot_dity -56.5
+; -33.0 -28.4, reno_project-system -51.7 -36.5 -33.2. the_simplicity stays near -35 throughout and
+; is left out. With mode=files + sort=random, 2 holds in 5 started on a near-silent opening.
 
 [general]
 
 [default]
-mode=files
-directory=moh
-; Each held caller starts at a random track (instead of everyone hearing the same one).
-sort=random
+mode=playlist
+entry=/var/lib/asterisk/moh/macroform-cold_day
+entry=/var/lib/asterisk/moh/manolo_camp-morning_coffee
+entry=/var/lib/asterisk/moh/macroform-robot_dity
+entry=/var/lib/asterisk/moh/reno_project-system
