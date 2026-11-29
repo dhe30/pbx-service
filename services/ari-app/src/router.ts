@@ -28,7 +28,7 @@ export async function routeTo(ctx: Ctx, s: CallSession, dest: Destination | null
       case 'extension': {
         const ext = t.extensions.get(d.id);
         if (!ext) return missing(s, d);
-        d = await ringExtension(ctx, s, ext);
+        d = await ringExtension(ctx, s, ext, { forwarded: FORWARDED.has(d) });
         break;
       }
       case 'ring_group': {
@@ -99,6 +99,21 @@ function forwardRule(f: ForwardDestination | null | undefined): Destination | nu
 }
 
 /**
+ * Destinations produced by a busy / no-answer forward to another extension. That extension is
+ * rung itself: its own "forward always" is not applied, as for transfers. Otherwise "101 busy ->
+ * 110" sent the caller on to wherever 110 forwards always, and 110 never rang. Each one is a
+ * fresh object (never the shared config object), so the mark belongs to this call only.
+ */
+const FORWARDED = new WeakSet<Destination>();
+
+function forwardTarget(f: ForwardDestination | null | undefined): Destination | null {
+  if (!f) return null;
+  const d: Destination = { ...forwardDest(f) };
+  if (d.type === 'extension') FORWARDED.add(d);
+  return d;
+}
+
+/**
  * Ring an extension with its forwarding rules: always -> straight to the forward target;
  * otherwise ring all devices + external numbers; then busy -> forward_busy, no answer ->
  * forward_no_answer, else its voicemail box. Returns the next destination (or connects and
@@ -137,11 +152,17 @@ export async function ringExtension(
   ctx: Ctx,
   s: CallSession,
   ext: ExtensionCfg,
-  opts: { blindTransfer?: boolean } = {},
+  opts: { blindTransfer?: boolean; forwarded?: boolean } = {},
 ): Promise<Destination | null> {
   const leg = s.routingLeg;
   if (leg && !leg.toExtension) leg.toExtension = ext.number;
-  const skipAlways = opts.blindTransfer ? 'blind transfer' : isConsultCall(ctx, s) ? 'consult call' : null;
+  const skipAlways = opts.blindTransfer
+    ? 'blind transfer'
+    : opts.forwarded
+      ? 'busy / no answer forward'
+      : isConsultCall(ctx, s)
+        ? 'consult call'
+        : null;
   if (skipAlways && ext.forwardAlways) {
     s.log.info({ ext: ext.number, to: ext.forwardAlways, why: skipAlways }, 'forward always not applied to a transfer');
   }
@@ -157,7 +178,7 @@ export async function ringExtension(
   }
   s.ringOutcome = r.outcome;
   const next =
-    r.outcome === 'busy' ? forwardRule(ext.forwardBusy) : forwardRule(ext.forwardNoAnswer);
+    r.outcome === 'busy' ? forwardTarget(ext.forwardBusy) : forwardTarget(ext.forwardNoAnswer);
   if (next) return next;
   if (ext.mailboxId) return { type: 'voicemail', id: ext.mailboxId };
   return null;
