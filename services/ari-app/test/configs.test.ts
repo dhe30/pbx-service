@@ -355,6 +355,15 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(ext.indexOf('exten => h,1')).toBeLessThan(ext.indexOf('exten => _.,1,Hangup(1)'));
       expect(ext.indexOf('[from-edge]')).toBeLessThan(ext.indexOf('exten => h,1'));
     });
+    it('music on hold always starts with a track that is audible from its first second (no random start)', () => {
+      const moh = read('pbx-1', 'musiconhold.conf');
+      const cls = block(moh, '[default]');
+      expect(cls).toMatch(/^mode=playlist$/m);
+      expect(cls).not.toMatch(/^sort=/m);
+      const entries = [...cls.matchAll(/^entry=(.+)$/gm)].map((m) => m[1]);
+      expect(entries[0]).toBe('/var/lib/asterisk/moh/macroform-cold_day');
+      expect(entries).not.toContain('/var/lib/asterisk/moh/macroform-the_simplicity');
+    });
   });
 
   describe('SIP history (sipdump, 2026-11-15)', () => {
