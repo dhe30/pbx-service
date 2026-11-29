@@ -341,7 +341,12 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
     edge-2 from 11-23 (all ~2,450 TLS phones). Change the row's IP, never a hostname.
   - **Website, API, browser softphone WSS:** the domain's A record, also on the Group tab
     (edge-1; edge-1 is also `acme_edge` for cert renewal).
-  - **Carrier:** the DID provider's trunk group, both edges at priority 1.
+  - **Carrier:** the DID provider's trunk group, both edges at priority 1. Two delivery paths: the
+    public one (130.245.136.142) goes to the chosen trunk's host and follows `edge-drain.yml`'s
+    priority change; the private one (10.0.2.214, since 11-24) ALWAYS lands on edge-2's private IP
+    (10.0.0.42), even for INVITEs addressed to edge-1 (checked 2026-11-29: ~75-90 new calls/min).
+    So edge-2 can't be drained of carrier calls from our side: a resize costs its calls in progress
+    plus ~2 min of private-path inbound calls, unless the course staff point that path elsewhere.
   - **Asterisk** (staff rings, vendor legs): trunk `edge-a` first, then `edge-b`.
   - **Calls in progress:** in-dialog requests follow the Record-Route of the edge that set the
     call up.
@@ -386,6 +391,9 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   edge-2 is the hard one, because it holds every phone (step 2 moves all of them). Use a separate
   window, and watch the course's registration failures while UDP phones still send to edge-2.
   Leave the phones on the edge they moved to afterwards: moving them back costs another TLS kick.
+  State 2026-11-29: edge-1 resized (4 vCPU) and holds every phone (both SRV rows) and the website;
+  edge-2 (1 vCPU) only carries the carrier's private path, at ~10 % CPU. Its resize was skipped
+  (see Carrier above); with edge-1 down, every phone would fail over to the small edge-2.
 
 ### 2.5 Testing
 
