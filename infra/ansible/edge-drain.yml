@@ -1,0 +1,170 @@
+# Take one edge out of the call path (or put it back) WITHOUT restarting anything, so it can be
+# resized or rebooted: README 2.4 "Resizing an edge".
+#
+#   ansible-playbook edge-drain.yml --ask-vault-pass -e drain=edge-1          # drain edge-1
+#   ansible-playbook edge-drain.yml --ask-vault-pass -e drain=none            # undo (all edges)
+#   ... -e carrier=false      leave the DID provider's trunk priorities alone
+#   ... -e check_only=true    print what would change (pjsip diff, trunk priorities), change nothing
+#
+# What it moves, for NEW calls only (calls in progress keep their Record-Route through the edge):
+#   1. pbx nodes: pjsip.conf rendered with edge_drain, so the drained edge's trunk (edge-a/edge-b)
+#      and its vendor endpoints send to the other edge; `module reload res_pjsip.so` (live, calls
+#      stay up). Only those contact / outbound_proxy lines may differ from the live file, or it stops
+#      (repo drifted from the deploy: see the diff; -e allow_config_diff=true to apply anyway).
+#   2. DID provider (carrier): the drained edge's voice_in_trunk gets priority 2, the others 1, so
+#      incoming calls go to the other edge first instead of waiting sip_timer_b (2 s) on a dead one.
+# What it does NOT move: phones and browsers (DNS on the grading site's Group tab: the A record
+# and `sip1`), and the Kamailio that keeps serving in-dialog requests of calls in progress.
+#
+# A later `site.yml --limit pbx` renders pjsip WITHOUT the drain (edge_drain unset) and puts the
+# drained edge back for new calls: don't run it while an edge is drained, or pass -e edge_drain=<edge>.
+- name: Check the request
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: drain must be an edge or none
+      ansible.builtin.assert:
+        that:
+          - drain is defined
+          - drain == 'none' or drain in groups['edge']
+          - groups['edge'] | length >= 2
+        fail_msg: "-e drain=<{{ groups['edge'] | join('|') }}|none>; needs two edges"
+
+- name: The edge that stays must be serving
+  hosts: "{{ groups['edge'] | reject('equalto', drain) | list | join(':') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Kamailio answers and sees the pbx nodes
+      ansible.builtin.shell: |
+        set -e
+        kamcmd core.uptime | grep -q uptime
+        kamcmd dispatcher.list | grep -cE 'FLAGS: A' || true
+      register: ds_active
+      changed_when: false
+
+    - name: At least two pbx nodes active on {{ inventory_hostname }}
+      ansible.builtin.assert:
+        that: ds_active.stdout_lines[-1] | int >= 2
+        fail_msg: "{{ inventory_hostname }} has {{ ds_active.stdout_lines[-1] }} active pbx nodes: don't move calls onto it"
+
+- name: Asterisk trunks toward the edges (live reload)
+  hosts: pbx
+  become: true
+  gather_facts: false
+  serial: 5
+  vars_files:
+    - roles/asterisk/defaults/main.yml
+  vars:
+    edge_drain: "{{ [] if drain == 'none' else [drain] }}"
+    check_only: false
+    allow_config_diff: false
+    # The lines a drain changes: trunk contact, vendor outbound_proxy, the DRAINED comment.
+    drain_line_re: '^[<>] (contact=sip:[0-9.]+:{{ kamailio_internal_port }}|outbound_proxy=sip:[0-9.]+:{{ kamailio_internal_port }}\\;lr|; DRAINED \(edge_drain\).*)$'
+  tasks:
+    # A node in the inventory but not installed yet (being added) has no Asterisk: nothing to move.
+    - name: Asterisk running here?
+      ansible.builtin.command: systemctl is-active asterisk
+      register: ast_active
+      changed_when: false
+      failed_when: false
+
+    - name: Skip a node without Asterisk
+      ansible.builtin.meta: end_host
+      when: ast_active.stdout != 'active'
+
+    - name: Render pjsip.conf next to the live one
+      ansible.builtin.template:
+        src: "{{ repo_root }}/telephony/asterisk/pjsip.conf.j2"
+        dest: /etc/asterisk/pjsip.conf.new
+        owner: asterisk
+        group: asterisk
+        mode: "0640"
+      changed_when: false
+
+    # Only the lines a drain changes, secrets never printed (the diff skips auth sections' values).
+    - name: Diff against the live pjsip.conf
+      ansible.builtin.shell: |
+        diff /etc/asterisk/pjsip.conf /etc/asterisk/pjsip.conf.new | grep -E '^[<>]' \
+          | sed -E 's/^([<>] *(password|username)=).*/\1***/' || true
+      register: pj_diff
+      changed_when: false
+
+    - name: Changes
+      ansible.builtin.debug:
+        var: pj_diff.stdout_lines
+
+    - name: Only drain lines may differ
+      ansible.builtin.assert:
+        that: allow_config_diff | bool or (pj_diff.stdout_lines | reject('match', drain_line_re) | list | length == 0)
+        fail_msg: >-
+          pjsip.conf from this checkout differs from the live one in more than the drain lines (see
+          the diff). Deploy that change separately, or -e allow_config_diff=true.
+
+    - name: Put the new pjsip.conf in place and reload res_pjsip (calls stay up)
+      ansible.builtin.shell: |
+        set -e
+        cp -p /etc/asterisk/pjsip.conf /etc/asterisk/pjsip.conf.prev
+        mv /etc/asterisk/pjsip.conf.new /etc/asterisk/pjsip.conf
+        out=$(asterisk -rx 'module reload res_pjsip.so')
+        echo "$out"
+        ! echo "$out" | grep -qiE 'unable|fail|no such|not found|not loaded|error'
+      when: not (check_only | bool) and pj_diff.stdout_lines | length > 0
+
+    - name: Edge trunk contacts now
+      ansible.builtin.shell: "asterisk -rx 'pjsip show contacts' | grep -E 'Contact: +edge-' || true"
+      register: pj_contacts
+      changed_when: false
+
+    - name: Contacts
+      ansible.builtin.debug:
+        var: pj_contacts.stdout_lines
+
+- name: DID provider trunk priorities (carrier calls)
+  hosts: "{{ groups['app'][0] }}"
+  gather_facts: false
+  vars:
+    carrier: true
+    check_only: false
+    didww_headers:
+      Api-Key: "{{ vault_did_api_key }}"
+      Accept: application/vnd.api+json
+      Content-Type: application/vnd.api+json
+  tasks:
+    - name: Trunks of the trunk group
+      ansible.builtin.uri:
+        url: "{{ did_provider_url }}/voice_in_trunk_groups/{{ did_trunk_group_id }}?include=voice_in_trunks"
+        headers: "{{ didww_headers }}"
+        return_content: true
+      register: tg
+      no_log: true
+      when: carrier | bool and did_trunk_group_id | length > 0
+
+    - name: Set priority (drained edge 2, others 1)
+      ansible.builtin.uri:
+        url: "{{ did_provider_url }}/voice_in_trunks/{{ item.id }}"
+        method: PATCH
+        headers: "{{ didww_headers }}"
+        body_format: json
+        body: "{{ {'data': {'type': 'voice_in_trunks', 'id': item.id, 'attributes': {'priority': (2 if item.attributes.name == drain else 1)}}} }}"
+        status_code: [200]
+      loop: "{{ tg.json.included | default([]) | selectattr('type', 'equalto', 'voice_in_trunks') | list }}"
+      when: carrier | bool and not (check_only | bool) and tg.json is defined
+        and (item.attributes.priority | int) != (2 if item.attributes.name == drain else 1)
+      no_log: true   # the request carries the Api-Key; "Carrier trunks" below shows the result
+
+    - name: Trunks now
+      ansible.builtin.uri:
+        url: "{{ did_provider_url }}/voice_in_trunk_groups/{{ did_trunk_group_id }}?include=voice_in_trunks"
+        headers: "{{ didww_headers }}"
+        return_content: true
+      register: tg_now
+      no_log: true
+      when: carrier | bool and did_trunk_group_id | length > 0
+
+    - name: Carrier trunks
+      ansible.builtin.debug:
+        msg: "{{ tg_now.json.included | default([]) | selectattr('type', 'equalto', 'voice_in_trunks')
+                 | map(attribute='attributes') | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'priority', 'weight'])
+                 | map('items2dict') | list }}"
+      when: carrier | bool and tg_now.json is defined

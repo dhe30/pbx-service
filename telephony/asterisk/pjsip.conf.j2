@@ -68,9 +68,21 @@ allow_transfer=yes
 ; (docs/incidents/2026-11-14-codec-flip.md). The caller ID in the initial INVITE is unaffected.
 send_connected_line=no
 
+{# Edge drain (edge-drain.yml, README 2.4 "Resizing an edge"): a drained edge's trunks send NEW
+    requests (staff rings, vendor legs) to the first edge that is not drained, so the edge can be
+    powered off without failed originates. `identify` keeps matching the drained edge's own IP: the
+    calls in progress that it Record-Routes still send their in-dialog requests from there.
+    Reloaded live (module reload res_pjsip.so); ari-app's TRUNKS order is unchanged. #}
+{% set drained = edge_drain | default([]) %}
+{% set drained = [drained] if drained is string else drained %}
+{% set live_edges = groups['edge'] | reject('in', drained) | list %}
 {% for host in groups['edge'] %}
-{% set trunk = {'name': edge_trunk_names[loop.index0], 'ip': hostvars[host].private_ip} %}
-; ==== {{ trunk.name }}: Kamailio on {{ host }} ({{ trunk.ip }}) ====
+{% set send_ip = hostvars[live_edges[0]].private_ip if (host in drained and live_edges) else hostvars[host].private_ip %}
+{% set trunk = {'name': edge_trunk_names[loop.index0], 'ip': send_ip, 'own_ip': hostvars[host].private_ip} %}
+; ==== {{ trunk.name }}: Kamailio on {{ host }} ({{ trunk.own_ip }}) ====
+{% if trunk.ip != trunk.own_ip %}
+; DRAINED (edge_drain): new requests go to {{ live_edges[0] }} ({{ trunk.ip }}) instead.
+{% endif %}
 [{{ trunk.name }}](edge-common)
 aors={{ trunk.name }}
 
@@ -85,7 +97,7 @@ qualify_timeout=2
 [{{ trunk.name }}]
 type=identify
 endpoint={{ trunk.name }}
-match={{ trunk.ip }}
+match={{ trunk.own_ip }}
 
 {% for v in [{'id': 'us', 'host': vendor_us_host, 'user': vault_vendor_us_user, 'pass': vault_vendor_us_password},
              {'id': 'intl', 'host': vendor_intl_host, 'user': vault_vendor_intl_user, 'pass': vault_vendor_intl_password}] %}
