@@ -48,7 +48,7 @@ export interface CallPricing {
 // Costs: US vendor $0.006/min (Alaska $0.015), incoming toll-free $0.025/min.
 export const DEFAULT_CALL_PRICING: CallPricing = {
   usPerMin: 0.0066,
-  tollFreeInPerMin: 0.025,
+  tollFreeInPerMin: 0.018,
   intlMultiplier: 1.09,
   intlMinPerMin: 0.01,
   tollFreeInCostPerMin: 0.025,
@@ -61,7 +61,7 @@ export interface CallPricingSet {
   intlMultiplier: number;
 }
 export const CALL_PRICING: { standard: CallPricingSet; alt: CallPricingSet } = {
-  standard: { usPerMin: 0.0066, tollFreeInPerMin: 0.025, intlMultiplier: 1.09 },
+  standard: { usPerMin: 0.0066, tollFreeInPerMin: 0.018, intlMultiplier: 1.09 },
   alt: { usPerMin: 0.005, tollFreeInPerMin: 0.01, intlMultiplier: 1.0 },
 };
 
