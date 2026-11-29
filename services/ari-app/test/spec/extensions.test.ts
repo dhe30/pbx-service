@@ -234,6 +234,51 @@ describe('§3 Extensions: forwarding', () => {
     await h.settle();
   });
 
+  it("forward busy -> an extension rings that extension itself, not its own forward always", async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    const e110 = await a.extension({ number: '110', forwardAlways: { type: 'external', number: '+12015557777' } });
+    const e101 = await a.extension({ number: '101', forwardBusy: { type: 'extension', id: e110 } });
+    await a.number('+12015550118', { type: 'extension', id: e101 });
+    h.ari.sip.set(a.ext['101']!.sip, { failCause: 17 });
+    h.ari.sip.set(a.ext['110']!.sip, { answerAfterMs: 5 });
+    const caller = h.ari.carrierCall('+12015550118', '+16315550000');
+    await until(() => h.ari.peerOf(caller), 2000, 'caller bridged');
+    expect(h.ari.legsTo(a.ext['110']!.sip)).toHaveLength(1);
+    expect(h.ari.legsTo('+12015557777')).toHaveLength(0);
+    h.ari.remoteHangup(caller);
+    await h.settle();
+    expect((await a.cdrs())[0]).toMatchObject({ outcome: 'answered', toExtension: '110' });
+  });
+
+  it("forward no answer -> an extension rings that extension itself, not its own forward always", async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    const e110 = await a.extension({ number: '110', forwardAlways: { type: 'external', number: '+12015557777' } });
+    const e101 = await a.extension({ number: '101', ringTimeoutSec: 5, forwardNoAnswer: { type: 'extension', id: e110 } });
+    await a.number('+12015550119', { type: 'extension', id: e101 });
+    h.ari.sip.set(a.ext['110']!.sip, { answerAfterMs: 5 });
+    const caller = h.ari.carrierCall('+12015550119', '+16315550000');
+    await until(() => h.ari.peerOf(caller), 2000, 'caller bridged');
+    expect(h.ari.legsTo(a.ext['110']!.sip)).toHaveLength(1);
+    expect(h.ari.legsTo('+12015557777')).toHaveLength(0);
+    h.ari.remoteHangup(caller);
+    await h.settle();
+  });
+
+  it('a direct call to that extension still follows its forward always', async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    const e110 = await a.extension({ number: '110', forwardAlways: { type: 'external', number: '+12015557777' } });
+    await a.number('+12015550120', { type: 'extension', id: e110 });
+    const caller = h.ari.carrierCall('+12015550120', '+16315550000');
+    const fwd = await until(() => h.ari.legsTo('+12015557777')[0], 2000, 'forwarded');
+    expect(h.ari.legsTo(a.ext['110']!.sip)).toHaveLength(0);
+    expect(fwd).toBeTruthy();
+    h.ari.remoteHangup(caller);
+    await h.settle();
+  });
+
   it('a forwarding loop ends instead of spinning (MAX_ROUTE_HOPS)', async () => {
     const h = makeHarness(db.sql, { MAX_ROUTE_HOPS: '5' });
     const a = await new Account(db.sql).create();
