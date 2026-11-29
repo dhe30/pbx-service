@@ -334,8 +334,11 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   A resize powers the VM off for minutes and there is no floating IP. So each entry point is moved
   to the other edge first, and the edge is resized once nothing new arrives. Nothing restarts
   except the drained edge itself. Who uses which edge:
-  - **Phones** (UDP and TLS): SRV `_sip._udp` and `_sips._tcp` → `sip1`. Its A record is on the
-    grading site's Group tab (edge-2 since 11-23: all ~2,450 TLS phones).
+  - **Phones** (UDP and TLS): the Group tab's "SIP SRV Records" form has one row per service
+    (`_sip._udp` port 5060, `_sips._tcp` port 5061), each with an IP. The site publishes each SRV
+    pointing at a hostname whose A record is that IP: `sip1` while both rows share an IP; with
+    different IPs, `_sip._udp` → `sip1` and `_sips._tcp` → `sip2` (seen 2026-11-29). Both rows held
+    edge-2 from 11-23 (all ~2,450 TLS phones). Change the row's IP, never a hostname.
   - **Website, API, browser softphone WSS:** the domain's A record, also on the Group tab
     (edge-1; edge-1 is also `acme_edge` for cert renewal).
   - **Carrier:** the DID provider's trunk group, both edges at priority 1.
@@ -351,12 +354,15 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   1. Pre-checks. The other edge has the same `kamcmd cfg.get pbx media_rtp` and the same
      `usrloc:location_contacts` (DMQ in sync), all pbx nodes `AP` in `kamcmd dispatcher.list`, and
      its open-files limit is 65536.
-  2. On the Group tab, point the names this edge serves at the other edge. Wait ≥ 20 min (TTL
-     600 s). edge-1: the domain's A record → 130.245.136.155. edge-2: `sip1` → 130.245.136.131.
-     Phones holding a TLS connection only move when it breaks: restart Kamailio on the edge
-     being drained once (`systemctl restart kamailio`, clean: a restart on 11-23 reconnected all
-     ~820 within 4 min; a freeze strands them). UDP phones re-resolve at their next registration,
-     if they re-resolve at all.
+  2. On the Group tab, point what this edge serves at the other edge. Wait ≥ 20 min (TTL 600 s).
+     edge-1: "Server IP Address" (the domain's A record) → 130.245.136.155. edge-2: the SRV rows →
+     130.245.136.131, the UDP row first, then the TLS row. UDP phones follow DNS at their next
+     registration (2026-11-29: edge-2's REGISTERs fell from ~365/s to ~45/s within ~10 min of the
+     UDP row change). TLS phones only move when they open a new connection: some reconnect on their
+     own, the rest when it breaks. Kick those with one clean Kamailio restart on the edge being
+     drained, after the TLS row changed (`systemctl restart kamailio`: a restart on 11-23
+     reconnected all ~820 within 4 min; a freeze strands them). That restart is the one step that
+     costs calls (those with a TLS phone on this edge), so do it at the quietest time.
   3. `ansible-playbook edge-drain.yml --ask-vault-pass -e drain=edge-1 -e check_only=true`, then
      the same without `check_only`. On every pbx node the edge's trunk and vendor endpoints send to
      the other edge (live `res_pjsip` reload). The carrier trunk of the drained edge gets priority
@@ -379,6 +385,7 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
      move the Group-tab record back if wanted.
   edge-2 is the hard one, because it holds every phone (step 2 moves all of them). Use a separate
   window, and watch the course's registration failures while UDP phones still send to edge-2.
+  Leave the phones on the edge they moved to afterwards: moving them back costs another TLS kick.
 
 ### 2.5 Testing
 
