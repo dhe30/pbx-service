@@ -42,6 +42,8 @@
 // REPRICED (2026-11-27): 76 included extensions and 3,001 included US minutes (both lists); local
 // and toll-free numbers $0.49 (both lists); recording and international add-ons free. Existing
 // items and existing accounts' allowances keep what they were bought with.
+// REPRICED (2026-11-29): 501 included extensions (alternate 502), 3,501 included US minutes (both
+// lists), standard incoming toll-free $0.018 per minute (shared billing.ts).
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
@@ -64,8 +66,8 @@ export interface ItemPrices {
   recordingCents: number;
 }
 
-export const STANDARD_PLAN: Plan = { name: 'Business', priceCents: 49, includedExtensions: 76, includedUsMinutes: 3001 };
-export const ALT_PLAN: Plan = { name: 'Business', priceCents: 48, includedExtensions: 500, includedUsMinutes: 3001 };
+export const STANDARD_PLAN: Plan = { name: 'Business', priceCents: 49, includedExtensions: 501, includedUsMinutes: 3501 };
+export const ALT_PLAN: Plan = { name: 'Business', priceCents: 48, includedExtensions: 502, includedUsMinutes: 3501 };
 
 export const STANDARD_PRICES: ItemPrices = {
   extensionCents: 8,

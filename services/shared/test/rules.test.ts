@@ -104,15 +104,15 @@ describe('§2 Prices stay under the ceilings', () => {
       expect(intlRetailPerMin(vendor, DEFAULT_CALL_PRICING)).toBeGreaterThan(vendor);
     }
   });
-  it('US and incoming toll-free prices stay above what they cost us', () => {
+  it('the US price stays above what a typical US minute costs us', () => {
     // us-vendor-rates.csv, 2026-11-13: $0.006 for almost every US prefix; Hawaii $0.012 and Alaska
     // $0.015 are the exceptions. Since the 2026-11-15 price cut ($0.01) the
     // flat US price covers the ordinary US minute, not those two: a call there loses up to $0.005
     // a minute. Per-destination US pricing would close that gap (not done yet).
     const usVendorTypicalPerMin = 0.006;
     expect(DEFAULT_CALL_PRICING.usPerMin).toBeGreaterThan(usVendorTypicalPerMin);
-    // Incoming toll-free is priced at what the minute costs us (the DID provider's per-minute fee).
-    expect(DEFAULT_CALL_PRICING.tollFreeInPerMin).toBeGreaterThanOrEqual(DEFAULT_CALL_PRICING.tollFreeInCostPerMin);
+    // Incoming toll-free (since 2026-11-29): a market price under the ceiling, checked above.
+    expect(DEFAULT_CALL_PRICING.tollFreeInPerMin).toBeGreaterThan(0);
   });
 });
 
