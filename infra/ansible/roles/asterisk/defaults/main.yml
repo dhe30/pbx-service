@@ -8,7 +8,17 @@ asterisk_maxcalls: "{{ (ansible_processor_vcpus | default(1) | int) * (asterisk_
 # Kernel UDP receive buffer for new sockets (Asterisk's RTP sockets use the default), bytes.
 asterisk_udp_rmem_default: 1048576
 asterisk_udp_rmem_max: 4194304
-asterisk_src_dir: "/usr/src/asterisk-{{ asterisk_version }}"
+# Build an unreleased commit of github.com/asterisk/asterisk instead of the asterisk_version release
+# tarball: the full 40-char SHA (host var, e.g. one node on the 22 branch to test fixes not yet in
+# a release, 2026-11-30). The build is labelled "<asterisk_git_label>-<sha[:10]>" (.version, so
+# `asterisk -V` says which commit runs and the role rebuilds only when the pin changes).
+asterisk_git_commit: ""
+asterisk_git_label: "22"
+asterisk_build_version: "{{ (asterisk_git_label ~ '-' ~ asterisk_git_commit[:10]) if asterisk_git_commit else asterisk_version }}"
+asterisk_src_url: >-
+  {{ ('https://github.com/asterisk/asterisk/archive/' ~ asterisk_git_commit ~ '.tar.gz') if asterisk_git_commit
+     else ('https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-' ~ asterisk_version ~ '.tar.gz') }}
+asterisk_src_dir: "/usr/src/asterisk-{{ asterisk_git_commit if asterisk_git_commit else asterisk_version }}"
 # Extra compile options (menuselect MENUSELECT_CFLAGS names); changing them rebuilds Asterisk on the
 # next run (pbx-asterisk-build.yml drains the node first). Supported: MALLOC_DEBUG (Asterisk's own
 # allocator checks: fences around every block, freed memory kept to catch use-after-free, reports
