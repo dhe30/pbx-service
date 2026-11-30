@@ -3,7 +3,7 @@ import { AriClient, AriError } from '../src/ari/client.js';
 import { ConfigCache } from '../src/cache.js';
 import { EventBus, chKey, onChannel, onPlaybackFinished, onWatched } from '../src/ari/events.js';
 import type { AriEvent, ChannelTransfer } from '../src/ari/types.js';
-import { hasReplaces, referTarget } from '../src/conversation.js';
+import { hasReplaces, referTarget, replacesOf } from '../src/conversation.js';
 import { didCandidates } from '../src/did.js';
 import { combineOutcomes, outcomeFromCause } from '../src/session.js';
 import { wavDurationMs } from '../src/wav.js';
@@ -167,6 +167,29 @@ describe('hasReplaces', () => {
   it('blind: neither', () => {
     expect(hasReplaces(ev('207'))).toBe(false);
     expect(hasReplaces(ev('sip:+12015550123@x;user=phone', []))).toBe(false);
+  });
+});
+
+describe('replacesOf', () => {
+  const ev = (protocolId: string | undefined, params: [string, string][]): ChannelTransfer => ({
+    type: 'ChannelTransfer',
+    application: '',
+    timestamp: '',
+    refer_to: {
+      requested_destination: {
+        destination: '103',
+        ...(protocolId ? { protocol_id: protocolId } : {}),
+        additional_protocol_params: params.map(([n, v]) => ({ parameter_name: n, parameter_value: v })),
+      },
+    },
+    referred_by: { source_channel: chan('a') },
+  });
+  it('Call-ID and tags as Asterisk 22.11 reports them', () => {
+    expect(replacesOf(ev('abc@host', [['from', 'f1'], ['to', 't1']]))).toEqual({ callId: 'abc@host', toTag: 't1', fromTag: 'f1' });
+  });
+  it('null for a blind REFER', () => {
+    expect(replacesOf(ev(undefined, []))).toBeNull();
+    expect(replacesOf(ev('sip', []))).toBeNull();
   });
 });
 
