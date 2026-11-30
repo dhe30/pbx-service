@@ -36,7 +36,10 @@ let nextPort = 56000 + (process.pid % 2000) * 2;
 export async function startDb(): Promise<Db> {
   const db = new PGlite({ extensions: { pg_trgm } });
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
-    await db.exec(readFileSync(join(MIGRATIONS, f), 'utf8').split('-- migrate:down')[0]!);
+    // PGlite can't build an index CONCURRENTLY ("tuple concurrently updated"); production needs it
+    // so CDR inserts aren't blocked (migrations with transaction:false). Same index either way.
+    const up = readFileSync(join(MIGRATIONS, f), 'utf8').split('-- migrate:down')[0]!;
+    await db.exec(up.replace(/\bINDEX CONCURRENTLY\b/g, 'INDEX'));
   }
   const port = nextPort++;
   const server = new PGLiteSocketServer({ db, port, host: '127.0.0.1' });

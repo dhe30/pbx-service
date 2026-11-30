@@ -48,6 +48,9 @@ LINES = {
     "tf_in_per_min": 0.001,
 }
 INCLUDED = ("included_extensions", "included_us_minutes")
+# Price candidates per line in the search: up to this many evenly spaced points between the
+# minimum allowed and the rival's price, so it can stop at "just enough" instead of the rival's price.
+GRID_POINTS = 16
 PER_MIN = {"us": "us_per_min", "tf_in": "tf_in_per_min", "intl": "uk_per_min"}
 # Renewing item kinds (account_items, snapshot.renewing_items) -> the list price that caps them.
 ITEM_PRICE = {"plan": "plan", "extension": "extra_extension", "number_local": "local_number",
@@ -603,6 +606,17 @@ class Context:
         return r
 
 
+def system_min_prices(snapshots):
+    """Price lines the system itself can't go below, from the newest snapshot's call_pricing row.
+    International: the retail price is the vendor rate x a multiplier, never below
+    intl_min_per_min, so the search must not suggest less (2026-11-30 it suggested $0.001)."""
+    for s in reversed(snapshots):
+        cp = (s.get("state") or {}).get("call_pricing") or {}
+        if cp.get("intl_min_per_min") is not None:
+            return {"uk_per_min": float(cp["intl_min_per_min"])}
+    return {}
+
+
 def floor_at(settings, t):
     return settings["floor_final"] if t >= settings["floor_final_from"] else settings["floor"]
 
@@ -624,39 +638,57 @@ WINDOW_OPTIONS = {
 }
 
 
+def better_plan(a, c, settings):
+    """Is plan `a` better than plan `c`? Each is (prices, base result, rival-cut result). Safe beats
+    unsafe; among unsafe, the higher lowest cash; among safe, more leaderboard extensions on the end
+    date, and more cash only for an exact tie (under half an extension)."""
+    sa, sc = safe(a[2], settings), safe(c[2], settings)
+    if sa != sc:
+        return sa
+    if not sa:
+        return a[2]["low"] > c[2]["low"]
+    # Until 2026-11-30 extensions within 1 % counted as a tie won by more cash: every step up to
+    # the rival's price cost < 1 % and won, so the plan kept far more cash than the floor needs.
+    if abs(a[1]["lb_end"] - c[1]["lb_end"]) < 0.5:
+        return a[1]["final"] > c[1]["final"]
+    return a[1]["lb_end"] > c[1]["lb_end"]
+
+
 def search_prices(ctx):
     """For each night-window option, a coordinate search over our STANDARD list; then the best.
     Rules: never above the rival on any price line, never fewer included extensions/minutes; price
-    candidates: the rival's price, 1-2 steps under it, the current price and the minimum allowed;
-    included quantities: current, the rival's, the current night list's. A plan is acceptable if
-    cash stays above the floor even when the rival cuts every line by settings.rival_cut (and with
-    the growth trend as measured). Among acceptable plans: most leaderboard extensions on the end
-    date; within 1 %, more cash left (never lower than needed). If none is acceptable: highest
-    lowest-cash."""
+    candidates: the rival's price, 1-2 steps under it, the current price, the minimum allowed and
+    up to GRID_POINTS steps in between; included quantities: current, the rival's, the current
+    night list's. A plan is acceptable if cash stays above the floor even when the rival cuts every
+    line by settings.rival_cut (and with the growth trend as measured). Among acceptable plans: most
+    leaderboard extensions on the end date; more cash left only breaks an exact tie (under half an
+    extension). Cash left at the end date buys nothing: the floor and the rival-cut case are the
+    safety margin. If none is acceptable: highest lowest-cash."""
     s, cur, cur_alt = ctx.settings, ctx.cur_std, ctx.cur_alt
     rp = ctx.market["providers"][ctx.rival]["prices"]
-    mins = s.get("min_prices", {})
+    mins = dict(s.get("min_prices", {}))
+    for k, v in s.get("_system_min_prices", {}).items():
+        mins[k] = max(mins.get(k, 0.0), v)
 
     def score(p, follow):
         alt = follow(cur_alt, p)
         return ctx.evaluate(p, alt), ctx.evaluate(p, alt, cut_rival=True)
 
-    def better(a, c):  # (prices, base, stress)
-        sa, sc = safe(a[2], s), safe(c[2], s)
-        if sa != sc:
-            return sa
-        if not sa:
-            return a[2]["low"] > c[2]["low"]
-        if abs(a[1]["lb_end"] - c[1]["lb_end"]) <= 0.01 * max(1.0, c[1]["lb_end"]):
-            return a[1]["final"] > c[1]["final"]
-        return a[1]["lb_end"] > c[1]["lb_end"]
+    def better(a, c):
+        return better_plan(a, c, s)
 
     def candidates(line):
         if line in INCLUDED:
             return {cur[line], rp[line], cur_alt.get(line, cur[line])}, (lambda c: c >= rp[line])
         step = LINES[line]
         lo = mins.get(line, step)
-        return {cur[line], rp[line], rp[line] - step, rp[line] - 2 * step, lo}, (lambda c: lo <= c <= rp[line])
+        hi = rp[line]
+        cands = {cur[line], hi, hi - step, hi - 2 * step, lo}
+        n = int(round((hi - lo) / step))
+        if n > 0:
+            k = min(n, GRID_POINTS)
+            cands |= {lo + round(i * n / k) * step for i in range(k + 1)}
+        return cands, (lambda c: lo <= c <= hi)
 
     def search(follow):
         best = (cur, *score(cur, follow))
