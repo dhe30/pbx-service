@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Account, makeHarness, nextDid, startDb, until, type CdrRow, type Db } from '../harness/env.js';
+import { Account, makeHarness, nextDid, sleep, startDb, until, type CdrRow, type Db } from '../harness/env.js';
 
 // Course spec §3 "Hold and transfer (blind and attended) from desk phones and the softphone."
 // §4 softphone: softphone-hold (toggle), softphone-transfer-blind, softphone-transfer-attended
@@ -341,6 +341,29 @@ describe('§3 Attended transfer', () => {
     expect(rows.filter((r) => r.direction === 'internal')).toHaveLength(2);
     expect(h.ctx.conversations.size).toBe(0);
     expect(h.ctx.bus.size).toBe(0); // no leaked subscriptions
+  });
+
+  it('consult call on another pbx node: the REFER is declined, nobody is rung again, the caller stays held', async () => {
+    // Live 2026-11-30: the consult call had landed on another node (503 failover), the REFER was
+    // treated as blind, and the target rang again while still talking to the transferring phone.
+    const { h, a, caller, agent } = await connectedCall();
+    h.ari.hold(agent);
+    await until(() => h.ari.channels.get(caller)!.moh);
+    const before = h.ari.legsTo(a.ext['102']!.sip).length;
+    h.ari.referAttendedRemote(agent, '102');
+    await until(() => h.ari.transferProgressLog.some((p) => p.channelId === agent), 2000, 'transfer answered');
+    expect(h.ari.transferProgressLog).toContainEqual({ channelId: agent, state: 'channel_declined' });
+    await sleep(100); // a blind fallback would have originated toward 102 by now
+    expect(h.ari.legsTo(a.ext['102']!.sip)).toHaveLength(before);
+    expect(h.ari.peerOf(caller)).toBe(agent);
+    expect(h.ari.channels.get(caller)!.moh).toBe(true);
+    // The phone resumes the caller and the call goes on as before.
+    h.ari.unhold(agent);
+    await until(() => !h.ari.channels.get(caller)!.moh);
+    h.ari.remoteHangup(caller);
+    await until(() => !h.ari.channels.has(agent));
+    await h.settle();
+    expect(h.ctx.conversations.size).toBe(0);
   });
 
   it('consult call to an extension that forwards always: the extension itself rings', async () => {

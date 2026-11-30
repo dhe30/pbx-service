@@ -284,7 +284,23 @@ export class Conversation {
       return null; // keep driving the joined call
     }
 
-    // ---- blind (or attended whose consult call isn't on this node: treat its target as blind) ----
+    // ---- attended, but the consult call is on another pbx node: decline ----
+    // Asterisk could not resolve Replaces to a local channel (an account's calls split across
+    // nodes when one is full, 503 failover). Treating it as blind rang the target AGAIN while it
+    // was still in the consult call: it never heard the caller and stayed on the transferring
+    // phone (live 2026-11-30, tickets "did not hear the caller after the transfer"). Declining
+    // leaves the phone with both calls (caller held, consult up), as after any failed transfer.
+    if (!replacesCh && hasReplaces(ev)) {
+      metrics.transfersTotal.inc({ kind: 'attended_remote_declined' });
+      s.log.warn(
+        { transferer, remaining, replaces: ev.refer_to.requested_destination.protocol_id },
+        'attended transfer: consult call is on another pbx node, declined',
+      );
+      await ctx.ari.transferProgress(transferer, 'channel_declined').catch(() => {});
+      return null;
+    }
+
+    // ---- blind (or a local Replaces that isn't a connected call: treat its target as blind) ----
     const target = referTarget(ev);
     if (!target) {
       await ctx.ari.transferProgress(transferer, 'channel_declined').catch(() => {});
@@ -386,6 +402,17 @@ interface RecordingPart {
   /** The party it watches. */
   target: string;
   done: Subscription<AriEvent>;
+}
+
+/**
+ * Did the REFER carry Replaces (attended transfer)? Asterisk 22.11 (res_pjsip_refer.c) puts the
+ * Replaces Call-ID in protocol_id and its tags as "from"/"to" params, also when that dialog is not
+ * on this Asterisk (then destination_channel is absent). A blind REFER has neither param.
+ */
+export function hasReplaces(ev: ChannelTransfer): boolean {
+  const d = ev.refer_to.requested_destination;
+  const names = new Set((d.additional_protocol_params ?? []).map((p) => p.parameter_name.toLowerCase()));
+  return (names.has('from') && names.has('to')) || /[?&;]replaces=/i.test(d.destination ?? '');
 }
 
 /** The dial string a REFER points at: user part of the Refer-To URI, without parameters. */
