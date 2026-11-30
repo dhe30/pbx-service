@@ -24,9 +24,9 @@
   changed_when: false
   failed_when: false
 
-- name: Build and install Asterisk {{ asterisk_version }} {{ asterisk_build_flags | join(' ') }}
+- name: Build and install Asterisk {{ asterisk_build_version }} {{ asterisk_build_flags | join(' ') }}
   when: >-
-    asterisk_installed.stdout | default('') != 'Asterisk ' ~ asterisk_version
+    asterisk_installed.stdout | default('') != 'Asterisk ' ~ asterisk_build_version
     or (asterisk_installed_flags.stdout | default('') | trim) != (asterisk_build_flags | join(' '))
   block:
     - name: Build dependencies
@@ -53,10 +53,19 @@
 
     - name: Download and unpack Asterisk source
       ansible.builtin.unarchive:
-        src: "https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-{{ asterisk_version }}.tar.gz"
+        src: "{{ asterisk_src_url }}"
         dest: /usr/src
         remote_src: true
         creates: "{{ asterisk_src_dir }}/configure"
+
+    # A git archive has no .version (release tarballs do); without it the build calls itself
+    # "UNKNOWN__..." and every run would rebuild.
+    - name: Version label for a git commit build
+      ansible.builtin.copy:
+        dest: "{{ asterisk_src_dir }}/.version"
+        content: "{{ asterisk_build_version }}\n"
+        mode: "0644"
+      when: asterisk_git_commit | length > 0
 
     # Bundled pjproject = the exact PJSIP version Asterisk is tested with (downloaded at build).
     - name: Configure
