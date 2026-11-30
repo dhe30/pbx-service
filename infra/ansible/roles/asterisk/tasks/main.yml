@@ -15,8 +15,19 @@
   changed_when: false
   failed_when: false
 
-- name: Build and install Asterisk {{ asterisk_version }}
-  when: asterisk_installed.stdout | default('') != 'Asterisk ' ~ asterisk_version
+# Build flavour (asterisk_build_flags, defaults/main.yml): same version, different compile options,
+# e.g. MALLOC_DEBUG on one node to find the heap corruption (2026-11-30). Recorded after install;
+# no file = the default flavour, so nodes built before this marker existed are not rebuilt.
+- name: Installed Asterisk build flavour
+  ansible.builtin.command: cat {{ asterisk_build_flags_file }}
+  register: asterisk_installed_flags
+  changed_when: false
+  failed_when: false
+
+- name: Build and install Asterisk {{ asterisk_version }} {{ asterisk_build_flags | join(' ') }}
+  when: >-
+    asterisk_installed.stdout | default('') != 'Asterisk ' ~ asterisk_version
+    or (asterisk_installed_flags.stdout | default('') | trim) != (asterisk_build_flags | join(' '))
   block:
     - name: Build dependencies
       ansible.builtin.apt:
@@ -69,21 +80,32 @@
         --enable MOH-OPSOUND-ULAW --disable MOH-OPSOUND-WAV
         --enable res_prometheus
         --disable BUILD_NATIVE
+        --{{ 'enable' if 'MALLOC_DEBUG' in asterisk_build_flags else 'disable' }} MALLOC_DEBUG
         menuselect.makeopts
       args:
         chdir: "{{ asterisk_src_dir }}"
       changed_when: true
 
+    # A compile option changes buildopts.h, and modules built with other options refuse to load:
+    # rebuild everything when the flavour changes (an existing source tree has the old objects).
+    - name: Clean the old objects (build flavour changed)
+      ansible.builtin.command: make clean
+      args:
+        chdir: "{{ asterisk_src_dir }}"
+      when: (asterisk_installed_flags.stdout | default('') | trim) != (asterisk_build_flags | join(' '))
+      changed_when: true
+
     # NOISY_BUILD=yes: without it the bundled pjproject build hides compiler errors and only
     # reports "Error 2". Full output goes to asterisk_build_log. If the parallel build fails
     # (pjproject has been flaky with -j), retry once serially; on a second failure show the
-    # end of the log.
+    # end of the log. nice/ionice: a rebuild on a node that is carrying calls must not take CPU
+    # from them (Asterisk runs at normal priority and wins).
     - name: Compile (long; log in {{ asterisk_build_log }})
       ansible.builtin.shell: |
         set -o pipefail
-        if ! make -j{{ ansible_processor_vcpus | default(2) }} NOISY_BUILD=yes > {{ asterisk_build_log }} 2>&1; then
+        if ! nice -n 19 ionice -c3 make -j{{ ansible_processor_vcpus | default(2) }} NOISY_BUILD=yes > {{ asterisk_build_log }} 2>&1; then
           echo "parallel build failed; retrying with -j1" >> {{ asterisk_build_log }}
-          if ! make NOISY_BUILD=yes >> {{ asterisk_build_log }} 2>&1; then
+          if ! nice -n 19 ionice -c3 make NOISY_BUILD=yes >> {{ asterisk_build_log }} 2>&1; then
             grep -nE "error|Error|Killed" {{ asterisk_build_log }} | tail -20
             echo "----- last 60 lines of {{ asterisk_build_log }} -----"
             tail -60 {{ asterisk_build_log }}
@@ -103,6 +125,12 @@
         chdir: "{{ asterisk_src_dir }}"
       changed_when: true
       notify: Restart asterisk
+
+    - name: Record the installed build flavour
+      ansible.builtin.copy:
+        dest: "{{ asterisk_build_flags_file }}"
+        content: "{{ asterisk_build_flags | join(' ') }}\n"
+        mode: "0644"
 
 # Asterisk opens its RTP sockets with the kernel's default receive buffer (208 KB). At the
 # 2026-11-17 morning peak the pbx nodes dropped up to 33 incoming UDP packets a second

@@ -9,6 +9,12 @@ asterisk_maxcalls: "{{ (ansible_processor_vcpus | default(1) | int) * (asterisk_
 asterisk_udp_rmem_default: 1048576
 asterisk_udp_rmem_max: 4194304
 asterisk_src_dir: "/usr/src/asterisk-{{ asterisk_version }}"
+# Extra compile options (menuselect MENUSELECT_CFLAGS names); changing them rebuilds Asterisk on the
+# next run (pbx-asterisk-build.yml drains the node first). Supported: MALLOC_DEBUG (Asterisk's own
+# allocator checks: fences around every block, freed memory kept to catch use-after-free, reports
+# in /var/log/asterisk/mmlog; costs CPU and memory, so lower that node's asterisk_maxcalls).
+asterisk_build_flags: []
+asterisk_build_flags_file: /etc/asterisk-build-flags
 asterisk_build_log: /usr/src/asterisk-build.log
 asterisk_config_files:
   - asterisk.conf
