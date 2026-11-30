@@ -41,10 +41,13 @@ export interface CallPricing {
   intlMinPerMin: number;
   /** What DIDWW charges us per minute on answered incoming toll-free, when the number has no own value. */
   tollFreeInCostPerMin: number;
+  /** Both price lists from the row (std_* / alt_* columns); absent = CALL_PRICING. */
+  lists?: CallPricingLists;
 }
 
-// Mirrors the call_pricing row's standard values (migration 20261126000000_pricing_e.sql); the API's
-// billing scheduler switches the row to the alternate list during ALT_WINDOW.
+// Fallback when the call_pricing row can't be read. The live values are the row's (std_* / alt_*
+// columns since migration 20261129000000_call_pricing_lists.sql); the API's billing scheduler
+// switches the current columns to the alternate list during ALT_WINDOW.
 // Costs: US vendor $0.006/min (Alaska $0.015), incoming toll-free $0.025/min.
 export const DEFAULT_CALL_PRICING: CallPricing = {
   usPerMin: 0.0066,
@@ -60,10 +63,47 @@ export interface CallPricingSet {
   tollFreeInPerMin: number;
   intlMultiplier: number;
 }
-export const CALL_PRICING: { standard: CallPricingSet; alt: CallPricingSet } = {
+export interface CallPricingLists {
+  standard: CallPricingSet;
+  alt: CallPricingSet;
+}
+/** Fallback lists, used only while the row's std_* / alt_* columns are NULL (or absent). */
+export const CALL_PRICING: CallPricingLists = {
   standard: { usPerMin: 0.0066, tollFreeInPerMin: 0.018, intlMultiplier: 1.09 },
   alt: { usPerMin: 0.005, tollFreeInPerMin: 0.01, intlMultiplier: 1.0 },
 };
+
+const num = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * The call_pricing row (snake_case keys, as `to_jsonb` returns them) -> CallPricing. A list is
+ * taken from the row only when all three of its columns are set; otherwise `lists` is left out and
+ * CALL_PRICING applies. No row = DEFAULT_CALL_PRICING.
+ */
+export function callPricingFromRow(r: Record<string, unknown> | null | undefined): CallPricing {
+  if (!r) return DEFAULT_CALL_PRICING;
+  const list = (p: 'std' | 'alt'): CallPricingSet | null => {
+    const us = num(r[`${p}_us_per_min`]);
+    const tf = num(r[`${p}_toll_free_in_per_min`]);
+    const im = num(r[`${p}_intl_multiplier`]);
+    return us === null || tf === null || im === null ? null : { usPerMin: us, tollFreeInPerMin: tf, intlMultiplier: im };
+  };
+  const standard = list('std');
+  const alt = list('alt');
+  const d = DEFAULT_CALL_PRICING;
+  return {
+    usPerMin: num(r.us_per_min) ?? d.usPerMin,
+    tollFreeInPerMin: num(r.toll_free_in_per_min) ?? d.tollFreeInPerMin,
+    intlMultiplier: num(r.intl_multiplier) ?? d.intlMultiplier,
+    intlMinPerMin: num(r.intl_min_per_min) ?? d.intlMinPerMin,
+    tollFreeInCostPerMin: num(r.toll_free_in_cost_per_min) ?? d.tollFreeInCostPerMin,
+    ...(standard && alt ? { lists: { standard, alt } } : {}),
+  };
+}
 
 /** When the alternate list applies: [startHour, endHour) in timeZone. */
 export const ALT_WINDOW = { timeZone: 'America/New_York', startHour: 0, endHour: 8 } as const;
@@ -80,16 +120,19 @@ export function inAltWindow(now: Date = new Date()): boolean {
   return h >= ALT_WINDOW.startHour && h < ALT_WINDOW.endHour;
 }
 
-export const callPricingAt = (now: Date = new Date()): CallPricingSet => (inAltWindow(now) ? CALL_PRICING.alt : CALL_PRICING.standard);
+/** The list in force at `now`, from `lists` (the row's) or else CALL_PRICING. */
+export const callPricingAt = (now: Date = new Date(), lists: CallPricingLists = CALL_PRICING): CallPricingSet =>
+  inAltWindow(now) ? lists.alt : lists.standard;
 
 /**
- * The prices for a leg that ended at `endedAt`: the list in effect at that moment, from the clock.
- * The call_pricing row follows the list only once a minute (billing scheduler), so a leg ending
- * just after a switch would otherwise be rated with the previous list. The other fields come from
- * `base` (the row). With ALT_PRICING=off, `base` unchanged.
+ * The prices for a leg that ended at `endedAt`: the list in effect at that moment, from the clock,
+ * taken from the row's lists (`base.lists`, reloaded on every call_pricing change) or else
+ * CALL_PRICING. The current columns follow the list only once a minute (billing scheduler), so a
+ * leg ending just after a switch would otherwise be rated with the previous list. The other fields
+ * come from `base` (the row). With ALT_PRICING=off, `base` unchanged.
  */
 export function callPricingForLeg(base: CallPricing, endedAt: Date): CallPricing {
-  return altPricingEnabled() ? { ...base, ...callPricingAt(endedAt) } : base;
+  return altPricingEnabled() ? { ...base, ...callPricingAt(endedAt, base.lists ?? CALL_PRICING) } : base;
 }
 
 export const PRICE_CEILINGS = {

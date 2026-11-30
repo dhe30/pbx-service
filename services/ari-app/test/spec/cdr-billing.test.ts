@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CALL_PRICING } from '@pbx/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CdrWriter } from '../../src/cdr.js';
 import { log } from '../../src/log.js';
 import { usageLockOrder, type PendingCdr } from '../../src/repo.js';
@@ -282,5 +282,31 @@ describe('§5 CDR content of real calls', () => {
     h.ari.remoteHangup(caller);
     await h.settle();
     expect(h.uploads.begun.filter((u) => u.kind === 'recording')).toHaveLength(0);
+  });
+});
+
+describe('§5 Per-minute price change without a restart', () => {
+  it('an UPDATE of the row’s price lists is used for the next legs, from the reloaded row', async () => {
+    vi.stubEnv('ALT_PRICING', 'on');
+    const repo = makeHarness(db.sql).ctx.repo;
+    const [before] = await db.sql`select to_jsonb(p) as row from call_pricing p`;
+    try {
+      // What an operator runs to change prices; the call_pricing_notify trigger makes nodes reload.
+      await db.sql`update call_pricing set std_toll_free_in_per_min = 0.017, alt_toll_free_in_per_min = 0.009`;
+      const w = new CdrWriter(null, repo, async () => (await repo.loadRates()).pricing, log, 5);
+      const a = await new Account(db.sql).create();
+      const tf = { direction: 'incoming' as const, vendor: null, chargeClass: 'toll_free_in' as const, costPerMin: 0.025 };
+      // 15:00 UTC = 10:00 New York (standard list); 07:00 UTC = 02:00 New York (alternate list).
+      await w.submit(leg(a, tf));
+      const night = new Date('2026-11-04T07:00:00Z');
+      await w.submit(leg(a, { ...tf, startedAt: night.toISOString(), answeredAt: new Date(night.getTime() + 2000).toISOString(), endedAt: new Date(night.getTime() + 97_000).toISOString() }));
+      await w.drain();
+      const rows = (await a.cdrs()).sort((x, y) => +x.startedAt - +y.startedAt);
+      expect(rows.map((r) => Number(r.charge))).toEqual([(96 * 0.009) / 60, (96 * 0.017) / 60].map((c) => Number(c.toFixed(6))));
+    } finally {
+      const r = before!.row as Record<string, number | null>;
+      await db.sql`update call_pricing set std_toll_free_in_per_min = ${r.std_toll_free_in_per_min}, alt_toll_free_in_per_min = ${r.alt_toll_free_in_per_min}`;
+      vi.unstubAllEnvs();
+    }
   });
 });
