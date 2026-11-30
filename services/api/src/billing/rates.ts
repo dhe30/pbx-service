@@ -1,4 +1,4 @@
-import { DEFAULT_CALL_PRICING, classifyE164, intlRetailPerMin, withRetry, type CallPricing, type Db, type Sql } from '@pbx/shared';
+import { callPricingForLeg, callPricingFromRow, classifyE164, intlRetailPerMin, withRetry, type CallPricing, type Db, type Sql } from '@pbx/shared';
 
 // Per-minute prices by destination (course spec §2: "per-minute rate by destination prefix" shown
 // before purchase, on invoices and in the API; docs/telephony-contract.md §7).
@@ -21,19 +21,14 @@ export interface RateRow {
   perMin: number;
 }
 
+/**
+ * The per-minute prices in force now: the call_pricing row with the list for this moment applied
+ * (from its std_* / alt_* columns), the same values the ARI app rates a leg ending now with. The
+ * row's current columns follow a price change only on the scheduler's next tick.
+ */
 export async function loadPricing(db: Db): Promise<CallPricing> {
-  const [p] = await db<{ usPerMin: string; tollFreeInPerMin: string; intlMultiplier: string; intlMinPerMin: string; tollFreeInCostPerMin: string }[]>`
-    select us_per_min, toll_free_in_per_min, intl_multiplier, intl_min_per_min, toll_free_in_cost_per_min
-      from call_pricing limit 1`;
-  if (!p) return DEFAULT_CALL_PRICING;
-  // numeric columns arrive as strings
-  return {
-    usPerMin: Number(p.usPerMin),
-    tollFreeInPerMin: Number(p.tollFreeInPerMin),
-    intlMultiplier: Number(p.intlMultiplier),
-    intlMinPerMin: Number(p.intlMinPerMin),
-    tollFreeInCostPerMin: Number(p.tollFreeInCostPerMin),
-  };
+  const [p] = await db<{ row: Record<string, unknown> }[]>`select to_jsonb(p) as row from call_pricing p limit 1`;
+  return callPricingForLeg(callPricingFromRow(p?.row), new Date());
 }
 
 /** Our per-minute price for a vendor-deck row. */

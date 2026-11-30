@@ -1,6 +1,6 @@
 import {
-  DEFAULT_CALL_PRICING,
   ForwardDestinationSchema,
+  callPricingFromRow,
   PrefixTable,
   WeeklyScheduleSchema,
   callPricingForLeg,
@@ -249,22 +249,12 @@ export class Repo {
     const [decks, pricing] = await Promise.all([
       withRetry(() => this.sql<{ vendor: 'us' | 'intl'; prefix: string; destination: string; perMin: string }[]>`
         select vendor, prefix, destination, per_min from rate_decks`),
-      withRetry(() => this.sql<{ usPerMin: string; tollFreeInPerMin: string; intlMultiplier: string; intlMinPerMin: string; tollFreeInCostPerMin: string }[]>`
-        select us_per_min, toll_free_in_per_min, intl_multiplier, intl_min_per_min, toll_free_in_cost_per_min
-          from call_pricing limit 1`),
+      // The whole row as jsonb: includes both price lists (std_* / alt_*) when the migration has run.
+      withRetry(() => this.sql<{ row: Record<string, unknown> }[]>`select to_jsonb(p) as row from call_pricing p limit 1`),
     ]);
     const rows = (v: 'us' | 'intl') =>
       decks.filter((d) => d.vendor === v).map((d) => ({ prefix: d.prefix, destination: d.destination, perMin: Number(d.perMin) }));
-    const p = pricing[0];
-    const callPricing: CallPricing = p
-      ? {
-          usPerMin: Number(p.usPerMin),
-          tollFreeInPerMin: Number(p.tollFreeInPerMin),
-          intlMultiplier: Number(p.intlMultiplier),
-          intlMinPerMin: Number(p.intlMinPerMin),
-          tollFreeInCostPerMin: Number(p.tollFreeInCostPerMin),
-        }
-      : DEFAULT_CALL_PRICING;
+    const callPricing: CallPricing = callPricingFromRow(pricing[0]?.row);
     return { us: new PrefixTable(rows('us')), intl: new PrefixTable(rows('intl')), pricing: callPricing };
   }
 

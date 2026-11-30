@@ -6,7 +6,9 @@ import {
   PrefixTable,
   billableSeconds,
   billingPeriod,
+  callPricingAt,
   callPricingForLeg,
+  callPricingFromRow,
   classifyE164,
   intlCeilingPerMin,
   intlRetailPerMin,
@@ -207,6 +209,46 @@ describe('callPricingForLeg', () => {
     try {
       const row = { ...DEFAULT_CALL_PRICING, usPerMin: 0.02 };
       expect(callPricingForLeg(row, new Date('2026-11-22T07:00:00Z'))).toBe(row);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('price lists from the call_pricing row (no deploy for a per-minute price change)', () => {
+  const row = {
+    us_per_min: '0.006600', toll_free_in_per_min: '0.025000', intl_multiplier: '1.0900', intl_min_per_min: '0.010000',
+    toll_free_in_cost_per_min: '0.025000',
+    std_us_per_min: 0.0065, std_toll_free_in_per_min: 0.017, std_intl_multiplier: 1.08,
+    alt_us_per_min: 0.0049, alt_toll_free_in_per_min: 0.009, alt_intl_multiplier: 1.01,
+  };
+
+  it('reads both lists from the std_* / alt_* columns', () => {
+    const p = callPricingFromRow(row);
+    expect(p.lists).toEqual({
+      standard: { usPerMin: 0.0065, tollFreeInPerMin: 0.017, intlMultiplier: 1.08 },
+      alt: { usPerMin: 0.0049, tollFreeInPerMin: 0.009, intlMultiplier: 1.01 },
+    });
+    expect(p.tollFreeInPerMin).toBe(0.025); // current columns as stored
+    expect(p.tollFreeInCostPerMin).toBe(0.025);
+  });
+
+  it('without the list columns (before the migration, or NULL) the code lists apply', () => {
+    const { std_us_per_min: _, ...partial } = row;
+    expect(callPricingFromRow(partial).lists).toBeUndefined();
+    expect(callPricingFromRow({ ...row, alt_toll_free_in_per_min: null }).lists).toBeUndefined();
+    expect(callPricingFromRow(null)).toBe(DEFAULT_CALL_PRICING);
+  });
+
+  it('a leg is rated with the row’s list in force when it ended', () => {
+    vi.stubEnv('ALT_PRICING', 'on');
+    try {
+      const p = callPricingFromRow(row);
+      const std = callPricingForLeg(p, new Date('2026-11-22T15:00:00Z')); // 10:00 New York
+      expect([std.usPerMin, std.tollFreeInPerMin, std.intlMultiplier]).toEqual([0.0065, 0.017, 1.08]);
+      const alt = callPricingForLeg(p, new Date('2026-11-22T07:00:00Z')); // 02:00 New York
+      expect([alt.usPerMin, alt.tollFreeInPerMin, alt.intlMultiplier]).toEqual([0.0049, 0.009, 1.01]);
+      expect(callPricingAt(new Date('2026-11-22T15:00:00Z'), p.lists)).toEqual(p.lists!.standard);
     } finally {
       vi.unstubAllEnvs();
     }

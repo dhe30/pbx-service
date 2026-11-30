@@ -184,6 +184,13 @@ Use the expression exactly as written (it must match the index).
   `intl_min_per_min`, `toll_free_in_cost_per_min`. DB CHECKs enforce the spec ceilings. Show
   per-minute prices with `intlRetailPerMin(vendorRate, pricing)` from `@pbx/shared`, so the API
   displays exactly what the ARI app charges.
+- Price lists (2026-11-29): `std_us_per_min`, `std_toll_free_in_per_min`, `std_intl_multiplier` and
+  the same three `alt_*` columns hold the standard and alternate lists. The ARI app rates each leg
+  with the list in force when it ended, read from these columns (reloaded on every change through
+  `call_pricing_notify`); the API's billing scheduler copies the list in force into the current
+  columns. Changing a per-minute price is one UPDATE, live on every node without a restart:
+  `UPDATE call_pricing SET std_toll_free_in_per_min = 0.018;`. NULL in a list's columns = the
+  code's `CALL_PRICING` (`@pbx/shared` billing.ts).
 - `rate_decks(vendor, prefix, destination, per_min)`: the vendor CSVs. Import with
   `DATABASE_URL=... npm run rates:import -w @pbx/ari-app -- us us-vendor-rates.csv` (and `intl`).
   Longest prefix wins (`PrefixTable`).
