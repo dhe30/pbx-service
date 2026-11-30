@@ -44,6 +44,8 @@
 // items and existing accounts' allowances keep what they were bought with.
 // REPRICED (2026-11-29): 501 included extensions (alternate 502), 3,501 included US minutes (both
 // lists), standard incoming toll-free $0.018 per minute (shared billing.ts).
+// REPRICED (2026-11-30, migration 20261130010000_tf_in_standard_0_022.sql): standard incoming
+// toll-free $0.022 per minute; nothing else changed.
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
