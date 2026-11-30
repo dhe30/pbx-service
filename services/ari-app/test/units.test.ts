@@ -3,7 +3,7 @@ import { AriClient, AriError } from '../src/ari/client.js';
 import { ConfigCache } from '../src/cache.js';
 import { EventBus, chKey, onChannel, onPlaybackFinished, onWatched } from '../src/ari/events.js';
 import type { AriEvent, ChannelTransfer } from '../src/ari/types.js';
-import { referTarget } from '../src/conversation.js';
+import { hasReplaces, referTarget } from '../src/conversation.js';
 import { didCandidates } from '../src/did.js';
 import { combineOutcomes, outcomeFromCause } from '../src/session.js';
 import { wavDurationMs } from '../src/wav.js';
@@ -144,6 +144,29 @@ describe('referTarget', () => {
     expect(referTarget(ev('sip:%2B442071234567@x'))).toBe('+442071234567');
     expect(referTarget(ev('2015550123'))).toBe('2015550123');
     expect(referTarget(ev(''))).toBeNull();
+  });
+});
+
+describe('hasReplaces', () => {
+  const ev = (destination: string, params?: string[]): ChannelTransfer => ({
+    type: 'ChannelTransfer',
+    application: '',
+    timestamp: '',
+    refer_to: {
+      requested_destination: {
+        destination,
+        ...(params ? { additional_protocol_params: params.map((p) => ({ parameter_name: p, parameter_value: 'x' })) } : {}),
+      },
+    },
+    referred_by: { source_channel: chan('a') },
+  });
+  it('attended: Replaces tags as params (Asterisk 22.11) or in the Refer-To URI', () => {
+    expect(hasReplaces(ev('207', ['from', 'to']))).toBe(true);
+    expect(hasReplaces(ev('sip:207@x?Replaces=abc%40h%3Bto-tag%3D1%3Bfrom-tag%3D2'))).toBe(true);
+  });
+  it('blind: neither', () => {
+    expect(hasReplaces(ev('207'))).toBe(false);
+    expect(hasReplaces(ev('sip:+12015550123@x;user=phone', []))).toBe(false);
   });
 });
 

@@ -179,6 +179,28 @@ export class FakeAsterisk implements Ari {
     });
   }
 
+  /**
+   * REFER with Replaces naming a dialog this Asterisk doesn't have (the consult call is on another
+   * pbx node). As Asterisk 22.11 reports it (res_pjsip_refer.c refer_incoming_ari_request): the
+   * Replaces Call-ID in protocol_id, its tags as "from"/"to" params, no destination_channel.
+   */
+  referAttendedRemote(channelId: string, target: string, replacesCallId = 'consult-elsewhere@test'): void {
+    this.emit({
+      type: 'ChannelTransfer',
+      refer_to: {
+        requested_destination: {
+          protocol_id: replacesCallId,
+          destination: target,
+          additional_protocol_params: [
+            { parameter_name: 'from', parameter_value: 'ft1' },
+            { parameter_name: 'to', parameter_value: 'tt1' },
+          ],
+        },
+      },
+      referred_by: { source_channel: this.chan(this.need(channelId)) },
+    });
+  }
+
   /** Originated channels toward a SIP user or external number. */
   legsTo(who: string): FakeChannel[] {
     return [...this.originates]
