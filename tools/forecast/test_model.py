@@ -197,6 +197,32 @@ class Project(unittest.TestCase):
         self.assertLess(self.run_(growth=0.2)["final"], self.run_()["final"])
 
 
+class BetterPlan(unittest.TestCase):
+    """Choosing between two plans (prices, base result, rival-cut result)."""
+
+    def plan(self, lb_end, final, low):
+        t = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        return ({}, {"lb_end": lb_end, "final": final}, {"low": low, "points": [(t, low)]})
+
+    def setUp(self):
+        self.s = settings()
+
+    def test_more_extensions_beats_more_cash_when_both_are_safe(self):
+        # +10 extensions out of 10,000 (0.1 %) for $3,000 less: spend it. Before 2026-11-30 any gap
+        # under 1 % went to the cash, so prices ratcheted up to the rival's.
+        spend = self.plan(10_010, 1_000, 2_000)
+        keep = self.plan(10_000, 4_000, 5_000)
+        self.assertTrue(model.better_plan(spend, keep, self.s))
+        self.assertFalse(model.better_plan(keep, spend, self.s))
+
+    def test_cash_breaks_an_exact_tie(self):
+        self.assertTrue(model.better_plan(self.plan(10_000.2, 4_000, 5_000), self.plan(10_000, 1_000, 2_000), self.s))
+
+    def test_safe_beats_unsafe_whatever_the_extensions(self):
+        floor = self.s["floor"]
+        self.assertTrue(model.better_plan(self.plan(9_000, 1_000, floor + 1), self.plan(20_000, 1_000, floor - 1), self.s))
+
+
 class Search(unittest.TestCase):
     def setUp(self):
         self.snaps = [snapshot(h) for h in range(48)]
@@ -217,6 +243,23 @@ class Search(unittest.TestCase):
         for o in r["options"].values():
             for k in model.LINES:
                 self.assertLessEqual(o["alt"][k], o["prices"][k] + 1e-9)
+
+    def test_no_single_step_cheaper_safe_plan_has_more_extensions(self):
+        # Spend down: the plan is a local optimum for extensions among safe plans, not a cash hoard.
+        ctx = context(self.snaps, s=self.s)
+        r = model.search_prices(ctx)
+        follow = model.WINDOW_OPTIONS[r["option"]]
+        base = ctx.evaluate(r["prices"], follow(ctx.cur_alt, r["prices"]))
+        mins = self.s.get("min_prices", {})
+        for k, step in model.LINES.items():
+            cheaper = round(r["prices"][k] - step, 6)
+            if cheaper < mins.get(k, step):
+                continue
+            p = dict(r["prices"], **{k: cheaper})
+            alt = follow(ctx.cur_alt, p)
+            if not model.safe(ctx.evaluate(p, alt, cut_rival=True), self.s):
+                continue
+            self.assertLess(ctx.evaluate(p, alt)["lb_end"], base["lb_end"] + 0.5, k)
 
     def test_unsafe_when_cash_cannot_cover_the_floor(self):
         m = market()
