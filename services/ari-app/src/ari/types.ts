@@ -41,6 +41,16 @@ export interface StasisStart extends EventBase {
   type: 'StasisStart';
   args: string[];
   channel: Channel;
+  /**
+   * The channel this one replaces: set when a channel entered Stasis by being swapped into one of
+   * our bridges (INVITE with Replaces; res_stasis stasis_bridge.c). Its args are then empty.
+   */
+  replace_channel?: Channel;
+}
+export interface ChannelEnteredBridge extends EventBase {
+  type: 'ChannelEnteredBridge';
+  bridge: Bridge;
+  channel: Channel;
 }
 export interface StasisEnd extends EventBase {
   type: 'StasisEnd';
@@ -122,6 +132,7 @@ export interface ChannelTransfer extends EventBase {
 export type AriEvent =
   | StasisStart
   | StasisEnd
+  | ChannelEnteredBridge
   | ChannelDtmfReceived
   | ChannelHangupRequest
   | ChannelDestroyed

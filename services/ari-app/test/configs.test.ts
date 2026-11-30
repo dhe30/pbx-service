@@ -276,6 +276,20 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(block(kam, 'route[TO_VENDOR]')).toMatch(/t_set_fr\(120000, 32000\);/);
       expect(block(kam, 'failure_route[VENDOR_FAILURE]')).toMatch(/t_check_status\("401\|407"\)/);
     });
+    it('attended transfer across pbx nodes: INVITE with Replaces tries each pbx node until one has the dialog (2026-11-30)', () => {
+      // The ARI app's Request-URI user (conversation.ts REPLACES_USER) is routed before devices/vendors.
+      expect(kam).toMatch(/if \(\$rU == "pbx-replaces"\) route\(TO_PBX_REPLACES\);\n\t\t\tif \(\$rd == "us-vendor/);
+      const r = block(kam, 'route[TO_PBX_REPLACES]');
+      expect(r).toMatch(/ds_select_dst\("1", "4"\)/);
+      expect(r).toMatch(/add_rr_param\(";leg=pbx"\);\n\trecord_route\(\);/);
+      expect(r).not.toMatch(/rtpengine_/); // Asterisk <-> Asterisk, both PCMU, private network
+      const f = block(kam, 'failure_route[PBX_REPLACES_NEXT]');
+      expect(f).toMatch(/t_check_status\("481\|503"\)/);
+      expect(f).toMatch(/ds_next_dst\(\)/);
+      expect(f).not.toMatch(/ds_mark_dst/);
+      // Its BYE has no rtpengine session to delete.
+      expect(block(kam, 'route[WITHINDLG]')).toMatch(/if \(check_route_param\("leg=pbx"\)\) \{\n\t\troute\(RELAY\);\n\t\}\n\tif \(is_method\("BYE"\)\) \{\n\t\trtpengine_delete\(\);/);
+    });
     it('vendor legs go to a stored address, not a DNS lookup per call (2026-11-23 478 Unresolvable destination)', () => {
       // TO_VENDOR picks the destination before rtpengine/relay; SEND_PUBLIC then reads its transport.
       const tv = block(kam, 'route[TO_VENDOR]');

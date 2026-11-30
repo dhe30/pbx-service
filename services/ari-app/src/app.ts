@@ -32,6 +32,19 @@ export class PbxApp {
     const taken = this.ctx.bus.dispatch(ev);
     switch (ev.type) {
       case 'StasisStart': {
+        // A leg that came in with INVITE/Replaces for one of our bridged channels (an attended
+        // transfer completed on another pbx node, conversation.ts): Asterisk swaps it into that
+        // bridge; the conversation takes it over. Synchronous, before the swap's events arrive.
+        const replaced = ev.replace_channel?.id;
+        if (replaced) {
+          const conv = this.ctx.conversations.get(replaced);
+          if (conv) conv.replaceParty(replaced, ev.channel.id);
+          else {
+            this.log.warn({ ch: ev.channel.id, replaced }, 'INVITE with Replaces for a channel in no call; hanging up');
+            void this.ctx.ari.hangupQuietly(ev.channel.id).catch(() => {});
+          }
+          break;
+        }
         // Stasis(pbx-app,<source>,<SIP user>,<SIP Call-ID>) (extensions.conf). The Call-ID is last
         // and re-joined in case it contains a comma; older dialplans pass only two arguments.
         const [src = '', user = '', ...callIdParts] = ev.args;

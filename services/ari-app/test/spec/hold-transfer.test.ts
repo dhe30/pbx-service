@@ -343,9 +343,82 @@ describe('§3 Attended transfer', () => {
     expect(h.ctx.bus.size).toBe(0); // no leaked subscriptions
   });
 
-  it('consult call on another pbx node: the REFER is declined, nobody is rung again, the caller stays held', async () => {
-    // Live 2026-11-30: the consult call had landed on another node (503 failover), the REFER was
-    // treated as blind, and the target rang again while still talking to the transferring phone.
+  // Live 2026-11-30 (Sullivan Brewing, 15:16 UTC): the caller's call was on pbx-5, 111's consult
+  // call to 103 on pbx-6 (pbx-5 full, 503 failover). The REFER was treated as blind: 103 rang
+  // again while still talking to 111 ("heard the transferring extension, 0.0 s of the caller").
+  // Now this node sends an INVITE with the REFER's Replaces (Kamailio finds the node that has the
+  // consult call) and bridges the caller with the leg that answers.
+  it('consult call on another pbx node: INVITE with Replaces joins it, the caller is connected through it', async () => {
+    const { h, a, did, caller, agent } = await connectedCall();
+    h.ari.sip.set('pbx-replaces', { answerAfterMs: 5 });
+    h.ari.hold(agent);
+    await until(() => h.ari.channels.get(caller)!.moh);
+    const before = h.ari.legsTo(a.ext['102']!.sip).length;
+    h.ari.referAttendedRemote(agent, '102', 'consult-on-pbx6@phone');
+    const leg = await until(() => h.ari.legsTo('pbx-replaces')[0], 2000, 'INVITE with Replaces');
+    const sent = h.ari.originates.find((o) => o.channelId === leg.id)!;
+    expect(sent.endpoint).toBe('PJSIP/pbx-replaces@edge-a');
+    expect(sent.variables?.['PJSIP_HEADER(add,Replaces)']).toBe('consult-on-pbx6@phone;to-tag=tt1;from-tag=ft1');
+    await until(() => h.ari.peerOf(caller) === leg.id, 2000, 'caller bridged with the Replaces leg');
+    expect(h.ari.channels.get(caller)!.moh).toBe(false);
+    await until(() => !h.ari.channels.has(agent), 2000, 'transferring phone dropped');
+    expect(h.ari.transferProgressLog).toContainEqual({ channelId: agent, state: 'channel_answered' });
+    expect(h.ari.legsTo(a.ext['102']!.sip)).toHaveLength(before); // 102 is not rung again
+    await sleep(20);
+    h.ari.remoteHangup(leg.id); // 102 hangs up on the other node
+    await until(() => !h.ari.channels.has(caller));
+    await h.settle();
+    const rows = await a.cdrs();
+    expect(rows.map((r) => [r.parentId === null, r.direction, r.toExtension, r.outcome])).toEqual([
+      [true, 'incoming', '101', 'answered'],
+      [false, 'internal', '102', 'answered'],
+    ]);
+    expect(rows[0]!.did).toBe(did);
+    expect(h.ctx.conversations.size).toBe(0);
+    expect(h.ctx.bus.size).toBe(0);
+  });
+
+  it('the node that has the consult call: the Replaces leg takes the transferring phone\'s place', async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    await a.extension({ number: '111' });
+    await a.extension({ number: '103' });
+    await a.number(nextDid(), null);
+    h.ari.sip.set(a.ext['103']!.sip, { answerAfterMs: 5 });
+    // 111's consult call to 103 (111 holds a caller on another node).
+    const consult = h.ari.deviceCall(a.ext['111']!.sip, '103');
+    const target = await until(() => h.ari.peerOf(consult), 2000, 'consult connected');
+    const joined = h.ari.inviteReplaces(consult);
+    await until(() => !h.ari.channels.has(consult), 2000, "111's consult leg hung up");
+    expect(h.ari.peerOf(target)).toBe(joined);
+    expect(h.ctx.conversations.get(joined)).toBeDefined();
+    expect(h.ari.channels.get(joined)!.vars['PJSIP_TRANSFER_HANDLING()']).toBe('ari-only');
+    // The joined call lasts until a party hangs up: the caller (through the other node) leaves.
+    await sleep(20);
+    expect(h.ari.channels.has(target)).toBe(true);
+    h.ari.remoteHangup(joined);
+    await until(() => !h.ari.channels.has(target), 2000, '103 hung up with the caller');
+    await h.settle();
+    const rows = await a.cdrs();
+    expect(rows.map((r) => [r.direction, r.fromExtension, r.toExtension, r.outcome])).toEqual([['internal', '111', '103', 'answered']]);
+    expect(h.ctx.conversations.size).toBe(0);
+    expect(h.ctx.bus.size).toBe(0);
+  });
+
+  it('a Replaces leg for a channel in no call is hung up', async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    await a.extension({ number: '111' });
+    await a.number(nextDid(), null);
+    const ringing = h.ari.deviceCall(a.ext['111']!.sip, '999999'); // not bridged
+    const joined = h.ari.inviteReplaces(ringing);
+    await until(() => h.ari.hangups.some((x) => x.channelId === joined), 2000, 'stray Replaces leg hung up');
+    h.ari.remoteHangup(ringing);
+    await h.settle();
+  });
+
+  it('consult call on another pbx node and no node takes the INVITE with Replaces: the REFER is declined, nobody is rung again, the caller stays held', async () => {
+    // Fallback (PR #190): the INVITE with Replaces gets no answer (nothing scripted for it here).
     const { h, a, caller, agent } = await connectedCall();
     h.ari.hold(agent);
     await until(() => h.ari.channels.get(caller)!.moh);

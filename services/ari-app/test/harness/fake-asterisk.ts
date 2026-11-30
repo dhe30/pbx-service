@@ -201,6 +201,26 @@ export class FakeAsterisk implements Ari {
     });
   }
 
+  /**
+   * Another pbx node sends an INVITE with Replaces naming our channel `oldId` (an attended transfer
+   * completed there). As Asterisk 22.11 does it: the new channel enters Stasis with no args and
+   * replace_channel = the old one, then (stasis bridge push, prestart command) is swapped into the
+   * old channel's bridge, which raises ChannelEnteredBridge. The old channel stays up, out of the
+   * bridge. Returns the new channel id.
+   */
+  inviteReplaces(oldId: string): string {
+    const old = this.need(oldId);
+    const c = this.newChannel({ name: 'PJSIP/edge-a-replaces', inStasis: true, answered: true });
+    this.emit({ type: 'StasisStart', args: [], channel: this.chan(c), replace_channel: this.chan(old) });
+    for (const [bridgeId, members] of this.bridges) {
+      if (!members.has(oldId)) continue;
+      members.delete(oldId);
+      members.add(c.id);
+      this.emit({ type: 'ChannelEnteredBridge', bridge: { id: bridgeId, bridge_type: 'mixing', channels: [...members] }, channel: this.chan(c) });
+    }
+    return c.id;
+  }
+
   /** Originated channels toward a SIP user or external number. */
   legsTo(who: string): FakeChannel[] {
     return [...this.originates]

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chKey, onChannel, onRecordingDone, onWatched, type Subscription } from './ari/events.js';
 import type { AriEvent, ChannelTransfer } from './ari/types.js';
-import type { Ctx } from './ctx.js';
+import { ms, type Ctx } from './ctx.js';
 import { metrics } from './metrics.js';
 import type { CallSession, Party } from './session.js';
 import { PART_SLOTS } from './uploader.js';
@@ -30,8 +30,10 @@ import { PART_SLOTS } from './uploader.js';
 //    the remaining party to the target (extension number or external number).
 //  - Attended (REFER with Replaces, after the phone held this call and called the target): Asterisk
 //    resolves Replaces to our channel of the consult call. We move the consult call's other party
-//    into THIS bridge and drop both of the transferring phone's legs. Needs both calls on the same
-//    Asterisk: Kamailio keeps all calls of an account on one pbx node (tenant hash, B5).
+//    into THIS bridge and drop both of the transferring phone's legs. Kamailio keeps an account's
+//    calls on one pbx node (tenant hash, B5), but not when that node is full (503 failover):
+//    then the consult call is elsewhere and we join it with an INVITE carrying the same Replaces
+//    (inviteReplaces(); the node that has it runs replaceParty()). 2026-11-30.
 //    Neither call has to be one the phone placed: with call waiting both of the phone's legs are
 //    legs we originated, and the party we take over is the OTHER call's primary (its caller).
 //    That call's flow then ends without hanging it up (CallSession.primaryHandedOver).
@@ -48,6 +50,28 @@ interface ReleaseCommand {
   channelId: string;
   done: () => void;
 }
+
+/** A leg that came in with INVITE/Replaces is taking `old`'s place (replaceParty). */
+interface ReplaceCommand {
+  type: '_Replace';
+  old: string;
+  neu: string;
+  /** Opened in the StasisStart handler, before Asterisk's swap can raise ChannelEnteredBridge. */
+  entered: Subscription<AriEvent>;
+}
+
+/** The dialog an attended transfer's Replaces names (tags as the node that has it sees them). */
+export interface ReplacesRef {
+  callId: string;
+  toTag: string;
+  fromTag: string;
+}
+
+/** Request-URI user of our INVITE with Replaces; Kamailio routes it to the pbx nodes (TO_PBX_REPLACES). */
+export const REPLACES_USER = 'pbx-replaces';
+export const REPLACES_HEADER_VAR = 'PJSIP_HEADER(add,Replaces)';
+/** How long the other node has to take it (Kamailio tries each node, ~ms each; 2 s for a dead one). */
+const REPLACES_TIMEOUT_SEC = 8;
 
 export interface ConversationOptions {
   record: boolean;
@@ -123,13 +147,17 @@ export class Conversation {
       for (const p of this.parties) if (ctx.holds.isHeld(p)) await this.setHold(p, true);
 
       for (;;) {
-        const ev = (await sub.next()) as AriEvent | ReleaseCommand | null;
+        const ev = (await sub.next()) as AriEvent | ReleaseCommand | ReplaceCommand | null;
         if (!ev) break;
         if (ev.type === '_Release') {
           await this.release(ev.channelId);
           ev.done();
           end = { reason: 'released' };
           break;
+        }
+        if (ev.type === '_Replace') {
+          await this.replaced(ev);
+          continue;
         }
         const ch = 'channel' in ev ? ev.channel.id : ev.type === 'ChannelTransfer' ? ev.referred_by.source_channel.id : null;
         if (!ch || !this.parties.includes(ch)) continue;
@@ -245,56 +273,36 @@ export class Conversation {
       metrics.transfersTotal.inc({ kind: 'attended' });
       s.log.info({ transferer, remaining, target }, 'attended transfer');
       await consult.releaseParty(target); // consult conversation ends, hangs up the phone's consult leg
-      this.clearHoldOf(transferer);
-      // Rebind first so the transferring phone hanging up doesn't end this call flow.
-      if (s.primary === transferer) {
-        s.rebind(remaining);
-        s.primaryParty = this.whoIs(remaining) ?? s.primaryIs;
-      }
-      this.parties = [remaining, target];
-      const targetIs = consult.whoIs(target);
-      if (targetIs) this.who.set(target, targetIs);
-      // The target's own CDR row from now on (main row: who answered before the transfer). The
-      // consult call keeps its own rows (the phone's call to the target, ended now).
-      s.beginTransferLeg(new Date(), targetIs, true);
-      ctx.conversations.set(target, this);
-      if (ctx.conversations.get(transferer) === this) ctx.conversations.delete(transferer);
-      this.sub?.unwatch(chKey(transferer));
-      this.sub?.watch(chKey(target));
-      // The transferring phone leaves and the music stops BEFORE the target joins: joining first
-      // put the target in a 3-way bridge with the transferring phone (live 2026-11-24, Hussain
-      // Notary: "225 heard the transferring extension for 3.0 s and the caller for 0.9 s").
-      await ctx.ari.removeFromBridge(this.bridgeId, [transferer]).catch(() => {});
-      for (const p of [remaining, target]) {
-        if (this.moh.delete(p)) await ctx.ari.stopMoh(p).catch(() => {});
-      }
-      await ctx.ari.addToBridge(this.bridgeId, [target]);
-      await this.enableAriTransfer(target);
-      await ctx.ari.transferProgress(transferer, 'channel_answered').catch(() => {});
-      await ctx.ari.hangupQuietly(transferer).catch(() => {});
-      // The part that recorded the phone that just left continues on the party that joined.
-      const part = this.rec?.parts.find((p) => p.target === transferer);
-      if (this.rec && part) {
-        const rec = this.rec;
-        await this.stopPart(rec.name, part);
-        rec.parts = rec.parts.filter((p) => p !== part);
-        const moved = await this.startPart(rec.name, part.slot, target, true);
-        if (moved) rec.parts.push(moved);
-      }
+      // The consult call keeps its own rows (the phone's call to the target, ended now).
+      await this.joinTarget(transferer, remaining, target, consult.whoIs(target));
       return null; // keep driving the joined call
     }
 
-    // ---- attended, but the consult call is on another pbx node: decline ----
+    // ---- attended, but the consult call is on another pbx node ----
     // Asterisk could not resolve Replaces to a local channel (an account's calls split across
     // nodes when one is full, 503 failover). Treating it as blind rang the target AGAIN while it
     // was still in the consult call: it never heard the caller and stayed on the transferring
-    // phone (live 2026-11-30, tickets "did not hear the caller after the transfer"). Declining
-    // leaves the phone with both calls (caller held, consult up), as after any failed transfer.
+    // phone (live 2026-11-30, tickets "did not hear the caller after the transfer").
+    // So we do what a phone would do with that REFER (RFC 5589): send an INVITE with the same
+    // Replaces. Kamailio offers it to each pbx node until the one holding the consult call takes it
+    // (the others answer 481); there the leg replaces the transferring phone's consult leg, so the
+    // target is connected to that leg and through it to our remaining party (replaceParty() on the
+    // other node). If no node takes it, decline: the phone keeps both calls (caller held, consult
+    // up), as after any failed transfer.
     if (!replacesCh && hasReplaces(ev)) {
+      const rep = replacesOf(ev);
+      const leg = rep ? await this.inviteReplaces(rep, remaining) : null;
+      if (leg) {
+        metrics.transfersTotal.inc({ kind: 'attended_remote' });
+        const target = referTarget(ev);
+        s.log.info({ transferer, remaining, target, leg, replaces: rep!.callId }, 'attended transfer: joined the consult call on another pbx node');
+        await this.joinTarget(transferer, remaining, leg, target ? { extension: target, number: target } : null);
+        return null;
+      }
       metrics.transfersTotal.inc({ kind: 'attended_remote_declined' });
       s.log.warn(
         { transferer, remaining, replaces: ev.refer_to.requested_destination.protocol_id },
-        'attended transfer: consult call is on another pbx node, declined',
+        'attended transfer: consult call is on another pbx node and no node took the INVITE with Replaces, declined',
       );
       await ctx.ari.transferProgress(transferer, 'channel_declined').catch(() => {});
       return null;
@@ -313,6 +321,148 @@ export class Conversation {
     if (ctx.conversations.get(remaining) === this) ctx.conversations.delete(remaining);
     await ctx.ari.transferProgress(transferer, 'channel_answered').catch(() => {});
     return { reason: 'blind_transfer', remaining, target };
+  }
+
+  /**
+   * Attended transfer, last step: `target` (the consult call's other party, or the leg that
+   * replaced the consult call on another node) takes the transferring phone's place in our bridge.
+   */
+  private async joinTarget(transferer: string, remaining: string, target: string, targetIs: Party | null): Promise<void> {
+    const { ctx, s } = this;
+    this.clearHoldOf(transferer);
+    // Rebind first so the transferring phone hanging up doesn't end this call flow.
+    if (s.primary === transferer) {
+      s.rebind(remaining);
+      s.primaryParty = this.whoIs(remaining) ?? s.primaryIs;
+    }
+    this.parties = [remaining, target];
+    if (targetIs) this.who.set(target, targetIs);
+    // The target's own CDR row from now on (main row: who answered before the transfer).
+    s.beginTransferLeg(new Date(), targetIs, true);
+    ctx.conversations.set(target, this);
+    if (ctx.conversations.get(transferer) === this) ctx.conversations.delete(transferer);
+    this.sub?.unwatch(chKey(transferer));
+    this.sub?.watch(chKey(target));
+    // The transferring phone leaves and the music stops BEFORE the target joins: joining first
+    // put the target in a 3-way bridge with the transferring phone (live 2026-11-24, Hussain
+    // Notary: "225 heard the transferring extension for 3.0 s and the caller for 0.9 s").
+    await ctx.ari.removeFromBridge(this.bridgeId, [transferer]).catch(() => {});
+    for (const p of [remaining, target]) {
+      if (this.moh.delete(p)) await ctx.ari.stopMoh(p).catch(() => {});
+    }
+    await ctx.ari.addToBridge(this.bridgeId, [target]);
+    await this.enableAriTransfer(target);
+    await ctx.ari.transferProgress(transferer, 'channel_answered').catch(() => {});
+    await ctx.ari.hangupQuietly(transferer).catch(() => {});
+    // The part that recorded the phone that just left continues on the party that joined.
+    await this.movePart(transferer, target);
+  }
+
+  /** The recording part that followed `from` continues on `to` (same file, appended). */
+  private async movePart(from: string, to: string): Promise<void> {
+    const part = this.rec?.parts.find((p) => p.target === from);
+    if (!this.rec || !part) return;
+    const rec = this.rec;
+    await this.stopPart(rec.name, part);
+    rec.parts = rec.parts.filter((p) => p !== part);
+    const moved = await this.startPart(rec.name, part.slot, to, true);
+    if (moved) rec.parts.push(moved);
+  }
+
+  /**
+   * INVITE with Replaces toward the pbx node that has the consult call (Kamailio route
+   * TO_PBX_REPLACES tries each node; 481 = not this one). Resolves with our answered leg, or null
+   * when no node took it in time. Each trunk (edge) is tried once.
+   */
+  private async inviteReplaces(rep: ReplacesRef, remaining: string): Promise<string | null> {
+    const { ctx, s } = this;
+    for (const trunk of ctx.cfg.TRUNKS) {
+      const leg = randomUUID();
+      const sub = ctx.bus.subscribe(onChannel(leg, 'StasisStart', 'ChannelDestroyed'));
+      try {
+        await ctx.ari.originate({
+          endpoint: `PJSIP/${REPLACES_USER}@${trunk}`,
+          channelId: leg,
+          appArgs: `outbound:${s.primary}`,
+          callerId: s.ringCallerId,
+          timeout: Math.ceil(REPLACES_TIMEOUT_SEC),
+          originator: remaining,
+          variables: {
+            [REPLACES_HEADER_VAR]: `${rep.callId};to-tag=${rep.toTag};from-tag=${rep.fromTag}`,
+            // Same tag as ring legs (ring.ts LEG_HEADER_VAR): the edge logs it next to the leg's Call-ID.
+            'PJSIP_HEADER(add,X-PBX-Leg)': leg,
+          },
+        });
+        const ev = await sub.next({ timeoutMs: ms(ctx, REPLACES_TIMEOUT_SEC) });
+        if (ev?.type === 'StasisStart') return leg;
+        s.log.warn({ trunk, leg, cause: ev?.type === 'ChannelDestroyed' ? ev.cause : 'timeout' }, 'INVITE with Replaces not taken');
+        await ctx.ari.hangupQuietly(leg).catch(() => {});
+      } catch (err) {
+        s.log.warn({ err, trunk }, 'INVITE with Replaces: originate failed');
+      } finally {
+        sub.close();
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Called from the StasisStart of `neu`, a leg that entered this Asterisk with an INVITE carrying
+   * Replaces for our party `old` (an attended transfer completed on ANOTHER pbx node, which holds
+   * the call being transferred). Asterisk swaps `neu` into our bridge itself (stasis bridge push,
+   * right after StasisStart); we follow: `neu` becomes the party, `old` (the transferring phone's
+   * consult leg) is hung up, as RFC 3891 asks of the UA that accepted the Replaces.
+   * Must be called synchronously from the event handler, so ChannelEnteredBridge isn't missed.
+   */
+  replaceParty(old: string, neu: string): void {
+    const entered = this.ctx.bus.subscribe(onChannel(neu, 'ChannelEnteredBridge', 'StasisEnd', 'ChannelDestroyed')) as unknown as Subscription<AriEvent>;
+    const cmd: ReplaceCommand = { type: '_Replace', old, neu, entered };
+    if (this.sub) (this.sub as unknown as { push(e: unknown): void }).push(cmd);
+    else {
+      entered.close();
+      void this.ctx.ari.hangupQuietly(neu).catch(() => {});
+    }
+  }
+
+  private async replaced(cmd: ReplaceCommand): Promise<void> {
+    const { ctx, s } = this;
+    const { old, neu, entered } = cmd;
+    try {
+      if (!this.parties.includes(old)) {
+        s.log.warn({ old, neu }, 'INVITE with Replaces for a channel no longer in this call; hanging up the new leg');
+        await ctx.ari.hangupQuietly(neu).catch(() => {});
+        return;
+      }
+      const ev = await entered.next({ timeoutMs: 2000 });
+      if (ev && ev.type !== 'ChannelEnteredBridge') return; // the new leg is already gone
+      if (!ev) {
+        // Asterisk didn't swap it in (yet): do it ourselves.
+        s.log.warn({ old, neu }, 'replacing leg did not enter the bridge by itself; adding it');
+        await ctx.ari.removeFromBridge(this.bridgeId, [old]).catch(() => {});
+        await ctx.ari.addToBridge(this.bridgeId, [neu]);
+      }
+    } finally {
+      entered.close();
+    }
+    metrics.transfersTotal.inc({ kind: 'attended_remote_in' });
+    s.log.info({ old, neu }, 'attended transfer from another pbx node: consult leg replaced');
+    if (this.holding.has(old)) {
+      this.clearHoldOf(old);
+      const other = this.other(old);
+      if (other && this.moh.delete(other)) await ctx.ari.stopMoh(other).catch(() => {});
+    }
+    this.moh.delete(old);
+    this.parties = this.parties.map((p) => (p === old ? neu : p));
+    this.who.delete(old);
+    // The new leg is now what this call flow routes (the old one is hung up next).
+    if (s.primary === old) s.rebind(neu);
+    if (ctx.conversations.get(old) === this) ctx.conversations.delete(old);
+    ctx.conversations.set(neu, this);
+    this.sub?.unwatch(chKey(old));
+    this.sub?.watch(chKey(neu));
+    await this.enableAriTransfer(neu);
+    await ctx.ari.hangupQuietly(old).catch(() => {});
+    await this.movePart(old, neu);
   }
 
   /** Record the call: one snoop per party, each into its own part of the same recording. */
@@ -413,6 +563,20 @@ export function hasReplaces(ev: ChannelTransfer): boolean {
   const d = ev.refer_to.requested_destination;
   const names = new Set((d.additional_protocol_params ?? []).map((p) => p.parameter_name.toLowerCase()));
   return (names.has('from') && names.has('to')) || /[?&;]replaces=/i.test(d.destination ?? '');
+}
+
+/**
+ * The dialog a REFER's Replaces names, as Asterisk 22.11 reports it: Call-ID in protocol_id,
+ * tags as "to"/"from" params. Passed on unchanged in our INVITE's Replaces header: the phone wrote
+ * them for the UA that holds that dialog (the other node's Asterisk), which is where it goes.
+ */
+export function replacesOf(ev: ChannelTransfer): ReplacesRef | null {
+  const d = ev.refer_to.requested_destination;
+  const param = (name: string) => d.additional_protocol_params?.find((p) => p.parameter_name.toLowerCase() === name)?.parameter_value;
+  const toTag = param('to');
+  const fromTag = param('from');
+  if (!d.protocol_id || !toTag || !fromTag) return null;
+  return { callId: d.protocol_id, toTag, fromTag };
 }
 
 /** The dial string a REFER points at: user part of the Refer-To URI, without parameters. */
