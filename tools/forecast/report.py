@@ -74,6 +74,7 @@ def build(cfg):
             settings[k] = ts(settings[k])
     settings["_hour_profile"] = model.hour_profile(snaps)
     settings["_signup_profile"] = model.signup_hour_profile(snaps)
+    settings["_system_min_prices"] = model.system_min_prices(snaps)
     settings["_data_dir"] = d
     market_path = os.path.join(d, "market.json")
     market = load_json(market_path) if os.path.exists(market_path) else None

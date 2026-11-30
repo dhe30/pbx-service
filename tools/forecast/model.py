@@ -606,6 +606,17 @@ class Context:
         return r
 
 
+def system_min_prices(snapshots):
+    """Price lines the system itself can't go below, from the newest snapshot's call_pricing row.
+    International: the retail price is the vendor rate x a multiplier, never below
+    intl_min_per_min, so the search must not suggest less (2026-11-30 it suggested $0.001)."""
+    for s in reversed(snapshots):
+        cp = (s.get("state") or {}).get("call_pricing") or {}
+        if cp.get("intl_min_per_min") is not None:
+            return {"uk_per_min": float(cp["intl_min_per_min"])}
+    return {}
+
+
 def floor_at(settings, t):
     return settings["floor_final"] if t >= settings["floor_final_from"] else settings["floor"]
 
@@ -655,7 +666,9 @@ def search_prices(ctx):
     safety margin. If none is acceptable: highest lowest-cash."""
     s, cur, cur_alt = ctx.settings, ctx.cur_std, ctx.cur_alt
     rp = ctx.market["providers"][ctx.rival]["prices"]
-    mins = s.get("min_prices", {})
+    mins = dict(s.get("min_prices", {}))
+    for k, v in s.get("_system_min_prices", {}).items():
+        mins[k] = max(mins.get(k, 0.0), v)
 
     def score(p, follow):
         alt = follow(cur_alt, p)

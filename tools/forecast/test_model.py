@@ -261,6 +261,15 @@ class Search(unittest.TestCase):
                 continue
             self.assertLess(ctx.evaluate(p, alt)["lb_end"], base["lb_end"] + 0.5, k)
 
+    def test_never_below_what_the_system_can_charge(self):
+        snaps = [dict(s, state=dict(s.get("state") or {}, call_pricing={"intl_min_per_min": "0.010000"}))
+                 for s in self.snaps]
+        self.assertEqual(model.system_min_prices(snaps), {"uk_per_min": 0.01})
+        self.assertEqual(model.system_min_prices(self.snaps), {})
+        s = dict(self.s, min_prices={"uk_per_min": 0.001}, _system_min_prices=model.system_min_prices(snaps))
+        r = model.search_prices(context(self.snaps, s=s))
+        self.assertGreaterEqual(r["prices"]["uk_per_min"], 0.01 - 1e-9)
+
     def test_unsafe_when_cash_cannot_cover_the_floor(self):
         m = market()
         m["cash_total"] = -10_000
