@@ -303,6 +303,10 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
     PJSIP/vendor-us-edge-a/sip:+1NXXNXXXXXX@<vendor host>.
   - allow_transfer=yes; the ARI app sets PJSIP_TRANSFER_HANDLING()=ari-only on bridged channels
     (REFER -> ChannelTransfer event; Asterisk 22.1+). [VERIFY]
+    Its progress notify (res_pjsip_refer ari_notify) used the Replaces dialog's channel without a
+    reference: THE heap-corruption aborts of 11-16..12-01. Fixed by our source patch
+    (asterisk_patches, telephony/asterisk/patches/0001) + the ARI app hanging the consult leg up
+    only after transfer_progress. docs/incidents/2026-12-01-asterisk-heap-corruption.md.
   - ARI bridges are `mixing,proxy_media`: no native RTP bridge, so a phone's stream keeps one SSRC
     (a native bridge switches it to the far party's; SRTP phones then drop the audio). V-T16,
     docs/incidents/2026-11-15-tls-bad-codec.md.
