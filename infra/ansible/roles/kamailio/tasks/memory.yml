@@ -1,0 +1,19 @@
+---
+# Kamailio's memory sizes (/etc/default/kamailio: -m shared, -M per-process). Included by main.yml and
+# by kamailio-config.yml, so either deploy path sets them. Takes effect at the next restart; the
+# includer decides when to restart (no handler here, so kamailio-config.yml never restarts twice).
+#
+# Until 2026-12-01 only main.yml wrote this file, so the kamailio.cfg-only deploys kept SHM 512 on
+# both edges after kamailio_shm_mb was raised: edge-1 ran out of shared memory for ~1 min during
+# its 14:25 UTC restart sync (~8,000 "short of cell shmem", 200+ failed calls/min).
+- name: Kamailio defaults (memory, config path)
+  ansible.builtin.copy:
+    dest: /etc/default/kamailio
+    content: |
+      # Managed by Ansible.
+      RUN_KAMAILIO=yes
+      CFGFILE=/etc/kamailio/kamailio.cfg
+      SHM_MEMORY={{ kamailio_shm_mb }}
+      PKG_MEMORY={{ kamailio_pkg_mb }}
+    mode: "0644"
+  register: kamailio_memory
