@@ -177,7 +177,12 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   `http.conf`, a new Asterisk version and call-app code need a restart. Options:
   `-e pbx_drain_wait_min=60` (default 45); on a timeout the node goes back in service and the play
   stops, or `-e pbx_drain_on_timeout=deploy` restarts anyway (drops the remaining calls);
-  `-e pbx_drain=false` restarts without draining (emergency). If a restart fails the node is left
+  `-e pbx_drain=false` restarts without draining (emergency). `-e pbx_batch=N` drains N nodes at
+  once (at most half the pbx nodes): the guards then count only nodes outside the batch, the play
+  refuses if every current call wouldn't fit in 70 % of the other nodes' maxcalls
+  (`pbx_batch_max_full`), and a failure on any node stops the batches after it. Off-peak only:
+  each batch re-hashes which node an account's new calls go to (attended transfers across the
+  switch may cross nodes). If a restart fails the node is left
   drained, and the message says how to put it back (`kamcmd dispatcher.set_state a 1
   sip:<pbx-ip>:5060` on both edges).
 - **Stopped a pbx deploy halfway (Ctrl+C, timeout, failed restart)?** Just re-run it. A restart
