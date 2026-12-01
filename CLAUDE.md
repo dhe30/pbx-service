@@ -252,6 +252,9 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
   and gets rtpengine's private media address (FLT_PRIVNET / FLB_PRIV, Record-Route ;pn=1). V-A9.
 - Private-network carrier (2026-11-24): the DIDWW trunk also delivers from 10.0.2.214 (group-4's
   address) -> carrier_cidrs; signaling only, carrier media keeps rtpengine's public address.
+- Nothing blocking before a timed reply (2026-11-30): every new INVITE gets a stateless 100 Trying
+  before auth / DID lookup / rtpengine offer; a BYE is relayed before rtpengine_delete. At peak those
+  waits on media nodes cost p99 41-75 ms (docs/incidents/2026-11-30-edge-latency.md).
 - UDP receive buffers 4 MB (net.core.rmem_default + maxbuffer, roles/kamailio/tasks/udp-buffers.yml):
   208 KB overflowed on :5070 (DMQ + Asterisk) at the 2026-11-24 peak.
 

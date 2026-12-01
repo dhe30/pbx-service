@@ -471,6 +471,20 @@ request_route {
 
 	route(NATDETECT);
 
+	# A new INVITE gets 100 Trying right away, before anything that can block this worker: the
+	# DB query of auth_check, the rtpengine offer to a media node, the DID lookup. tm's own 100
+	# (auto_inv_100) only goes out at t_relay(), AFTER those, so the sender's "INVITE -> first
+	# response" time (graded) included the media node's control-queue wait: at the 2026-11-30
+	# 20:00 UTC peak (media nodes 76-95 % CPU) p99 47 ms for INVITEs and 41 ms for re-INVITEs on
+	# edge-1, vs 9 / 7 ms off-peak (sipdump; docs/incidents/2026-11-30-edge-latency.md). It also
+	# stops the sender's retransmissions sooner (Asterisk resends after 100 ms on our private hop),
+	# which is what triggered the 6.0.8 orphan-transaction bug above. Stateless and hop-by-hop: a
+	# 100 then a 407/403/404 is valid SIP, and the duplicate 100 from tm at t_relay is harmless.
+	# After NATDETECT so a phone behind NAT gets it at its source address (rport).
+	if (is_method("INVITE")) {
+		sl_send_reply("100", "Trying");
+	}
+
 	# TLS phones: remember the connection this phone (and its host) used last; see route[TLS_LIVE_DST].
 	if (proto == TLS && !isflagset(FLT_PBX) && !isflagset(FLT_PEER) && $fU != $null && $fU != "") {
 		$sht(tlsu=>$fU) = $si + ":" + $sp;
@@ -1307,8 +1321,17 @@ route[WITHINDLG] {
 		route(RELAY);
 	}
 	if (is_method("BYE")) {
+		# Relay first, then delete the media session: the far side's 200 OK (and the graded BYE
+		# response time) no longer waits on the media node. Deleting first cost p99 75 ms at the
+		# 2026-11-30 peak (vs 18 ms off-peak) while the call's audio was ending anyway.
+		route(NH_TIMERS);
+		if (!t_relay()) {
+			sl_reply_error();
+		}
 		rtpengine_delete();
-	} else if (is_method("INVITE|UPDATE") && has_body("application/sdp")) {
+		exit;
+	}
+	if (is_method("INVITE|UPDATE") && has_body("application/sdp")) {
 		route(INDLG_SDP);
 	}
 	route(RELAY);
