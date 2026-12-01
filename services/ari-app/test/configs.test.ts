@@ -288,7 +288,9 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(f).toMatch(/ds_next_dst\(\)/);
       expect(f).not.toMatch(/ds_mark_dst/);
       // Its BYE has no rtpengine session to delete.
-      expect(block(kam, 'route[WITHINDLG]')).toMatch(/if \(check_route_param\("leg=pbx"\)\) \{\n\t\troute\(RELAY\);\n\t\}\n\tif \(is_method\("BYE"\)\) \{\n\t\trtpengine_delete\(\);/);
+      const dlg = block(kam, 'route[WITHINDLG]');
+      expect(dlg).toMatch(/if \(check_route_param\("leg=pbx"\)\) \{\n\t\troute\(RELAY\);\n\t\}\n\tif \(is_method\("BYE"\)\) \{/);
+      expect(dlg.indexOf('check_route_param("leg=pbx")')).toBeLessThan(dlg.indexOf('rtpengine_delete'));
     });
     it('vendor legs go to a stored address, not a DNS lookup per call (2026-11-23 478 Unresolvable destination)', () => {
       // TO_VENDOR picks the destination before rtpengine/relay; SEND_PUBLIC then reads its transport.
@@ -377,6 +379,29 @@ describe.skipIf(!rendered)('rendered configs', () => {
       const entries = [...cls.matchAll(/^entry=(.+)$/gm)].map((m) => m[1]);
       expect(entries[0]).toBe('/var/lib/asterisk/moh/macroform-cold_day');
       expect(entries).not.toContain('/var/lib/asterisk/moh/macroform-the_simplicity');
+    });
+  });
+
+  describe('edge reply latency (2026-11-30): nothing blocking before the reply the sender times', () => {
+    it('a new INVITE gets a stateless 100 Trying before auth, the DID lookup and the rtpengine offer', () => {
+      const req = block(kam, 'request_route');
+      const trying = req.indexOf('if (is_method("INVITE")) {\n\t\tsl_send_reply("100", "Trying");\n\t}');
+      expect(trying).toBeGreaterThan(0);
+      // After the retransmission check (one 100 per INVITE) and NAT detection (rport), before routing.
+      expect(trying).toBeGreaterThan(req.indexOf('t_precheck_trans()'));
+      expect(trying).toBeGreaterThan(req.indexOf('route(NATDETECT);'));
+      expect(trying).toBeLessThan(req.indexOf('route(WITHINDLG);'));
+      expect(trying).toBeLessThan(req.indexOf('route(FROM_CARRIER);'));
+      expect(trying).toBeLessThan(req.indexOf('route(FROM_DEVICE);'));
+    });
+    it('a BYE is relayed before its rtpengine session is deleted', () => {
+      const dlg = block(kam, 'route[WITHINDLG]');
+      const bye = dlg.slice(dlg.indexOf('if (is_method("BYE")) {'));
+      const body = bye.slice(0, bye.indexOf('\n\t}\n') + 3);
+      expect(body).toContain('route(NH_TIMERS);');
+      expect(body.indexOf('t_relay()')).toBeGreaterThan(0);
+      expect(body.indexOf('t_relay()')).toBeLessThan(body.indexOf('rtpengine_delete();'));
+      expect(body).toMatch(/rtpengine_delete\(\);\n\t\texit;/);
     });
   });
 
