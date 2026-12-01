@@ -6,7 +6,8 @@
 #   ansible-playbook kamailio-config.yml --ask-vault-pass --limit edge-1 -e apply=true  # restart
 #
 # Without apply=true it renders the new config next to the live one (kamailio.cfg.new, checked with
-# `kamailio -c`) and prints the diff with the DB URL masked; the live config is untouched. With
+# `kamailio -c`) and prints the diff with the DB URL masked, plus the /etc/default/kamailio memory
+# sizes (SHM_MEMORY = kamailio_shm_mb) as a check-mode diff; the live files are untouched. With
 # apply=true it keeps the old file as kamailio.cfg.prev, restarts and waits until Kamailio answers
 # RPC, has pulled the registrations from the peer edge (dmq_usrloc sync) and sees the pbx nodes.
 # The restart closes every TLS/WS connection on that edge: phones and browsers must reconnect.
@@ -39,8 +40,18 @@
       ansible.builtin.debug:
         msg: "{{ cfg_diff.stdout_lines if cfg_diff.stdout else ['no change'] }}"
 
+    # /etc/default/kamailio (SHM/PKG sizes): shown as a diff without apply=true, written with it.
+    # Read at the restart below, so a memory change alone also triggers the restart.
+    - name: Memory sizes (/etc/default/kamailio)
+      ansible.builtin.include_role:
+        name: kamailio
+        tasks_from: memory.yml
+        apply:
+          check_mode: "{{ not (apply | bool) }}"
+          diff: true
+
     - name: Apply and restart
-      when: apply | bool and cfg_diff.stdout != ""
+      when: apply | bool and (cfg_diff.stdout != "" or kamailio_memory is changed)
       block:
         - name: Registrations and active pbx nodes before
           ansible.builtin.shell: |

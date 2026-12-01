@@ -155,16 +155,14 @@
     validate: kamailio -c -f %s
   notify: Restart kamailio
 
-- name: Kamailio defaults (memory, config path)
-  ansible.builtin.copy:
-    dest: /etc/default/kamailio
-    content: |
-      # Managed by Ansible.
-      RUN_KAMAILIO=yes
-      CFGFILE=/etc/kamailio/kamailio.cfg
-      SHM_MEMORY={{ kamailio_shm_mb }}
-      PKG_MEMORY={{ kamailio_pkg_mb }}
-    mode: "0644"
+- name: Kamailio memory sizes
+  ansible.builtin.include_tasks: memory.yml
+
+- name: Restart Kamailio for new memory sizes
+  ansible.builtin.debug:
+    msg: "/etc/default/kamailio changed: restart pending"
+  when: kamailio_memory is changed
+  changed_when: true
   notify: Restart kamailio
 
 - name: Systemd drop-in directory
