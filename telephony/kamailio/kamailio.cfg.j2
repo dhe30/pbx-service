@@ -280,7 +280,11 @@ modparam("rr", "enable_double_rr", 1)
 # ----- database: READ-ONLY connection, auth + DID lookups only (B1) -----
 # Points at the local DB proxy's "any healthy member" port (replicas preferred), so a Patroni
 # failover does not stop authentication. Nothing in Kamailio writes to Postgres any more.
-modparam("db_postgres", "timeout", 2)
+# libpq connect_timeout only (Kamailio 6.0 pg_mod.c), not a query timeout. Was 2 s: on 2026-12-01
+# edge-1's restart looped 7 times (~35 s) because the processes forked last (DMQ worker, timers)
+# could not finish connecting through the local proxy within 2 s while the first workers took the
+# reconnect flood of ~2,700 TLS phones, and one failed child init stops Kamailio.
+modparam("db_postgres", "timeout", {{ kamailio_db_connect_timeout | default(8) }})
 modparam("sqlops", "sqlcon", "ro=>{{ kamailio_db_ro_url }}")
 
 # ----- usrloc / registrar: in memory, replicated to the other edges with DMQ (B1) -----
