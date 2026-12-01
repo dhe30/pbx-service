@@ -19,3 +19,13 @@ kamailio_open_files: 65536
 # 4 MB holds a few thousand SIP packets. Takes effect at Kamailio's next restart.
 kamailio_udp_rcvbuf: 4194304
 kamailio_udp_rmem_max: 8388608
+
+# Shared memory (MB, kamailio -m): transactions, usrloc, dialogs AND every TLS connection's OpenSSL
+# state. 512 was too small on 2026-12-01: edge-1 (all ~2,700 TLS phones) sat at ~330 MB, and when
+# edge-2 restarted, edge-1's full dmq_usrloc sync to it (~9.4k contacts, one transaction each) used
+# the rest: 10 s of "short of cell shmem", no new transactions on edge-1. Half the VM's RAM, at most
+# 2 GB (edge-1 8 GB -> 2048, edge-2 2 GB -> ~990). Only touched pages use RAM. Restart to apply.
+kamailio_shm_mb: "{{ [2048, ((ansible_memtotal_mb | default(1024) | int) / 2) | int] | min }}"
+kamailio_pkg_mb: 16
+# db_postgres connect timeout (s) for the read-only DB (kamailio.cfg); see the comment there.
+kamailio_db_connect_timeout: 8

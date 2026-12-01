@@ -255,6 +255,9 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
 - Nothing blocking before a timed reply (2026-11-30): every new INVITE gets a stateless 100 Trying
   before auth / DID lookup / rtpengine offer; a BYE is relayed before rtpengine_delete. At peak those
   waits on media nodes cost p99 41-75 ms (docs/incidents/2026-11-30-edge-latency.md).
+- Edge restarts (2026-12-01): shared memory = half the VM's RAM, max 2 GB (kamailio_shm_mb; TLS
+  connections live in shm, and a peer edge's restart triggers a full dmq_usrloc sync that ran 512 MB
+  out); read-only DB connect timeout 8 s (2 s made edge-1's startup loop 7 times).
 - UDP receive buffers 4 MB (net.core.rmem_default + maxbuffer, roles/kamailio/tasks/udp-buffers.yml):
   208 KB overflowed on :5070 (DMQ + Asterisk) at the 2026-11-24 peak.
 

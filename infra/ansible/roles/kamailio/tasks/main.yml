@@ -162,8 +162,8 @@
       # Managed by Ansible.
       RUN_KAMAILIO=yes
       CFGFILE=/etc/kamailio/kamailio.cfg
-      SHM_MEMORY=512
-      PKG_MEMORY=16
+      SHM_MEMORY={{ kamailio_shm_mb }}
+      PKG_MEMORY={{ kamailio_pkg_mb }}
     mode: "0644"
   notify: Restart kamailio
 

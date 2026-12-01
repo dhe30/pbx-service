@@ -382,6 +382,14 @@ describe.skipIf(!rendered)('rendered configs', () => {
     });
   });
 
+  describe('edge restarts (2026-12-01)', () => {
+    it('the read-only DB connect timeout leaves room for a busy startup (2 s looped edge-1 7 times)', () => {
+      const m = kam.match(/^modparam\("db_postgres", "timeout", (\d+)\)$/m);
+      expect(m).not.toBeNull();
+      expect(Number(m![1])).toBeGreaterThanOrEqual(5);
+    });
+  });
+
   describe('edge reply latency (2026-11-30): nothing blocking before the reply the sender times', () => {
     it('a new INVITE gets a stateless 100 Trying before auth, the DID lookup and the rtpengine offer', () => {
       const req = block(kam, 'request_route');
