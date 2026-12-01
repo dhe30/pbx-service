@@ -343,38 +343,56 @@ describe('§3 Attended transfer', () => {
     expect(h.ctx.bus.size).toBe(0); // no leaked subscriptions
   });
 
-  // pbx-7 core 2026-11-30 21:37: Asterisk's transfer-progress notify (ari_notify) reads the Replaces
-  // dialog's channel without a reference; we hung that leg (the phone's consult leg) up at the same
-  // moment, Asterisk locked the freed channel and the heap was corrupted. The consult leg now stays
-  // up until a grace period after transfer_progress (the phone hangs it up itself after the NOTIFY).
-  it('attended transfer: the phone\'s consult leg is hung up only after transfer_progress, not before', async () => {
+  // All 10 Asterisk cores 2026-11-30..12-01: Asterisk's transfer-progress notify (ari_notify) reads
+  // the Replaces dialog's channel (the phone's consult leg) without a reference, and it runs AFTER
+  // the transfer_progress POST returns. We hung that leg up meanwhile; Asterisk locked the freed
+  // channel and the heap was corrupted. Now the consult leg and the transferring leg are hung up
+  // only once Asterisk has published that notify (ChannelTransfer state channel_answered).
+  async function attendedTransfer(notifyMs: number | null) {
     const { h, a, caller, agent } = await connectedCall();
+    h.ari.transferNotifyMs = notifyMs;
     h.ari.hold(agent);
     await until(() => h.ari.channels.get(caller)!.moh);
     const consult = h.ari.deviceCall(a.ext['101']!.sip, '102');
     const target = await until(() => h.ari.peerOf(consult), 2000, 'consult connected');
-    const order: string[] = [];
-    const progress = h.ari.transferProgress.bind(h.ari);
-    h.ari.transferProgress = async (ch, st) => {
-      order.push(`progress:${ch}`);
-      return progress(ch, st);
-    };
-    const hangup = h.ari.hangup.bind(h.ari);
-    h.ari.hangup = async (ch, reason) => {
-      order.push(`hangup:${ch}`);
-      return hangup(ch, reason);
-    };
     h.ari.referAttended(agent, consult);
     await until(() => h.ari.peerOf(caller) === target, 2000, 'caller joined with 102');
-    await until(() => !h.ari.channels.has(consult), 2000, 'consult leg dropped');
-    const p = order.indexOf(`progress:${agent}`);
-    expect(p).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf(`hangup:${consult}`)).toBeGreaterThan(p);
+    await until(() => !h.ari.channels.has(consult) && !h.ari.channels.has(agent), 2000, 'agent legs dropped');
+    return { h, caller, agent, consult, target, t: h.ari.transferTimeline };
+  }
+  async function finish(h: Awaited<ReturnType<typeof attendedTransfer>>['h'], target: string, caller: string) {
     h.ari.remoteHangup(target);
     await until(() => !h.ari.channels.has(caller));
     await h.settle();
     expect(h.ctx.conversations.size).toBe(0);
     expect(h.ctx.bus.size).toBe(0);
+  }
+
+  it('attended transfer: the consult and transferring legs are hung up only after Asterisk published the progress notify', async () => {
+    const { h, caller, agent, consult, target, t } = await attendedTransfer(2);
+    const n = t.indexOf(`notify:${agent}:channel_answered`);
+    expect(n).toBeGreaterThanOrEqual(0);
+    expect(t.indexOf(`hangup:${consult}`)).toBeGreaterThan(n);
+    expect(t.indexOf(`hangup:${agent}`)).toBeGreaterThan(n);
+    await finish(h, target, caller);
+  });
+
+  it('attended transfer: a slow notify (busy serializer) is waited for, not a fixed delay', async () => {
+    // 20 ms here = 2 s of call-flow time (TIME_SCALE 0.01): longer than the fixed 1 s grace this
+    // replaced, still inside the 3 s cap (TRANSFER_NOTIFY_WAIT_SEC).
+    const { h, caller, agent, consult, target, t } = await attendedTransfer(20);
+    const n = t.indexOf(`notify:${agent}:channel_answered`);
+    expect(n).toBeGreaterThanOrEqual(0);
+    expect(t.indexOf(`hangup:${consult}`)).toBeGreaterThan(n);
+    await finish(h, target, caller);
+  });
+
+  it('attended transfer: no notify from Asterisk -> the legs are still hung up (after the wait cap)', async () => {
+    const { h, caller, target, t, consult } = await attendedTransfer(null);
+    expect(t.some((x) => x.startsWith('notify:'))).toBe(false);
+    expect(t).toContain(`hangup:${consult}`);
+    expect(h.logs.some((l) => String(l.msg).includes('no transfer progress notify'))).toBe(true);
+    await finish(h, target, caller);
   });
 
   // Live 2026-11-30 (Sullivan Brewing, 15:16 UTC): the caller's call was on pbx-5, 111's consult
@@ -462,6 +480,11 @@ describe('§3 Attended transfer', () => {
     expect(h.ari.transferProgressLog).toContainEqual({ channelId: agent, state: 'channel_declined' });
     await sleep(100); // a blind fallback would have originated toward 102 by now
     expect(h.ari.legsTo(a.ext['102']!.sip)).toHaveLength(before);
+    // Our channel_declined came back as ChannelTransfer(state channel_declined): not a second REFER
+    // (it used to start another INVITE with Replaces and decline again).
+    // One attempt per edge trunk (edge-a, edge-b) for the one REFER, not a second round.
+    expect(h.ari.originates.filter((o) => o.endpoint.includes('pbx-replaces'))).toHaveLength(h.ctx.cfg.TRUNKS.length);
+    expect(h.ari.transferProgressLog.filter((p) => p.channelId === agent)).toHaveLength(1);
     expect(h.ari.peerOf(caller)).toBe(agent);
     expect(h.ari.channels.get(caller)!.moh).toBe(true);
     // The phone resumes the caller and the call goes on as before.

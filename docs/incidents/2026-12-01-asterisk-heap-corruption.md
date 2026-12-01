@@ -63,10 +63,20 @@ it; the `fd` pointer's upper half is intact and its lower 32 bits are `0x0000000
 
 ## Fixes
 
-1. **ARI app** (`conversation.ts`, attended transfer): the consult conversation now hangs the
-   phone's consult leg up only `TRANSFER_NOTIFY_GRACE_SEC` (1 s) after we post
-   `transfer_progress`, instead of just before it. The phone hangs that leg up itself after the
-   NOTIFY anyway. Spec test: "the phone's consult leg is hung up only after transfer_progress".
+1. **ARI app** (`conversation.ts`, attended transfer): `transfer_progress` only QUEUES the notify
+   (`ast_indicate_data` -> REFER framehook -> `ast_sip_push_task` on the REFER serializer), so
+   `ari_notify()` runs after our POST returns, after however long that serializer/taskpool takes.
+   A fixed delay can't guarantee the order. `ari_notify()` ends by publishing `ChannelTransfer`
+   (`state: channel_answered`) on the transferring channel, after its last use of the consult
+   leg (the event keeps channel snapshots only). The app now waits for that event (at most
+   `TRANSFER_NOTIFY_WAIT_SEC` = 3 s, then logs a warning) before it hangs up the transferring leg
+   and lets the consult conversation hang up the phone's consult leg. User-facing timing is
+   unchanged: the caller and the target are bridged before `transfer_progress`, and the phone gets
+   its NOTIFY as soon as Asterisk sends it.
+   Also fixed on the way: `Conversation.run()` handled every `ChannelTransfer` as a REFER,
+   including our own progress notifies (`state: channel_declined`), so a declined REFER whose
+   consult call was on another node was retried a second time. Only `state: invalid` (the REFER
+   itself) is handled now.
 2. **Asterisk patch** `telephony/asterisk/patches/0001-res_pjsip_refer-ari_notify-channel-reference.patch`:
    take a channel reference on the Replaces dialog's channel when the REFER arrives (dialog
    locked, consult call up) and pass that to `ast_refer_notify_transfer_request()`. Applied by the
