@@ -1,4 +1,4 @@
-import { CALL_PRICING, billingPeriod, callPricingFromRow, withRetry, type CallPricingSet, type Db, type Sql } from '@pbx/shared';
+import { CALL_PRICING, altFlagFromRow, billingPeriod, callPricingFromRow, setAltPricingFlag, withRetry, type CallPricingSet, type Db, type Sql } from '@pbx/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import { cleanupOldRecordings, cleanupOrphanVoicemailMedia } from '../maintenance.js';
 import type { MediaStore } from '../object-store.js';
@@ -64,12 +64,16 @@ export interface TickResult {
  * change is an UPDATE of those columns, live everywhere without a deploy. Writes only when it
  * differs, so the call_pricing_notify reload fires only on a switch or a price change, not every
  * tick; every API process may run it, they all write the same values. Off with
- * ALT_PRICING=off (the row then keeps what the migrations set).
+ * ALT_PRICING=off (the row then keeps what the migrations set). With the row's alt_enabled false
+ * it writes the standard list at any hour (and refreshes this process's copy of the flag first).
  */
 export async function applyCallPricing(sql: Sql, now = new Date()): Promise<CallPricingSet | null> {
-  if (!altPricingEnabled()) return null;
+  if (process.env.ALT_PRICING === 'off') return null;
   const [row] = await sql<{ row: Record<string, unknown> }[]>`select to_jsonb(p) as row from call_pricing p limit 1`;
-  const p = callPricingAt(now, callPricingFromRow(row?.row).lists ?? CALL_PRICING);
+  if (!row) return null;
+  setAltPricingFlag(altFlagFromRow(row.row));
+  const lists = callPricingFromRow(row.row).lists ?? CALL_PRICING;
+  const p = altPricingEnabled() ? callPricingAt(now, lists) : lists.standard;
   const changed = await sql`
     update call_pricing
        set us_per_min = ${p.usPerMin}, toll_free_in_per_min = ${p.tollFreeInPerMin}, intl_multiplier = ${p.intlMultiplier}

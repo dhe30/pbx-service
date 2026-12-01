@@ -204,6 +204,29 @@ describe('callPricingForLeg', () => {
     }
   });
 
+  it('row alt_enabled=false: the standard list at night, even while the row still holds the alternate one', () => {
+    vi.stubEnv('ALT_PRICING', 'on');
+    try {
+      const row = {
+        us_per_min: 0.005, toll_free_in_per_min: 0.01, intl_multiplier: 1.0, // alternate, not switched back yet
+        std_us_per_min: 0.0066, std_toll_free_in_per_min: 0.022, std_intl_multiplier: 1.09,
+        alt_us_per_min: 0.005, alt_toll_free_in_per_min: 0.01, alt_intl_multiplier: 1.0,
+      };
+      const night = new Date('2026-11-22T07:00:00Z'); // 02:00 New York
+      expect(callPricingForLeg(callPricingFromRow(row), night).tollFreeInPerMin).toBe(0.01);
+      for (const off of [false, 'false', 'f']) {
+        const p = callPricingFromRow({ ...row, alt_enabled: off });
+        expect(p.altEnabled).toBe(false);
+        const leg = callPricingForLeg(p, night);
+        expect([leg.usPerMin, leg.tollFreeInPerMin, leg.intlMultiplier]).toEqual([0.0066, 0.022, 1.09]);
+      }
+      expect(callPricingFromRow({ ...row, alt_enabled: true }).altEnabled).toBeUndefined();
+      expect(callPricingFromRow({ ...row, alt_enabled: null }).altEnabled).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps the row unchanged with ALT_PRICING=off', () => {
     vi.stubEnv('ALT_PRICING', 'off');
     try {

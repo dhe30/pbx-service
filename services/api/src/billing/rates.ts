@@ -1,4 +1,4 @@
-import { callPricingForLeg, callPricingFromRow, classifyE164, intlRetailPerMin, withRetry, type CallPricing, type Db, type Sql } from '@pbx/shared';
+import { altFlagFromRow, callPricingForLeg, callPricingFromRow, classifyE164, setAltPricingFlag, intlRetailPerMin, withRetry, type CallPricing, type Db, type Sql } from '@pbx/shared';
 
 // Per-minute prices by destination (course spec §2: "per-minute rate by destination prefix" shown
 // before purchase, on invoices and in the API; docs/telephony-contract.md §7).
@@ -28,6 +28,8 @@ export interface RateRow {
  */
 export async function loadPricing(db: Db): Promise<CallPricing> {
   const [p] = await db<{ row: Record<string, unknown> }[]>`select to_jsonb(p) as row from call_pricing p limit 1`;
+  // Keep planAt/pricesAt (same request, e.g. GET /billing/prices) in step with the row's switch.
+  if (p) setAltPricingFlag(altFlagFromRow(p.row));
   return callPricingForLeg(callPricingFromRow(p?.row), new Date());
 }
 

@@ -43,6 +43,8 @@ export interface CallPricing {
   tollFreeInCostPerMin: number;
   /** Both price lists from the row (std_* / alt_* columns); absent = CALL_PRICING. */
   lists?: CallPricingLists;
+  /** The row's alt_enabled flag: false = the standard list around the clock. Absent = true. */
+  altEnabled?: boolean;
 }
 
 // Fallback when the call_pricing row can't be read. The live values are the row's (std_* / alt_*
@@ -102,7 +104,14 @@ export function callPricingFromRow(r: Record<string, unknown> | null | undefined
     intlMinPerMin: num(r.intl_min_per_min) ?? d.intlMinPerMin,
     tollFreeInCostPerMin: num(r.toll_free_in_cost_per_min) ?? d.tollFreeInCostPerMin,
     ...(standard && alt ? { lists: { standard, alt } } : {}),
+    ...(altFlagFromRow(r) === false ? { altEnabled: false } : {}),
   };
+}
+
+/** call_pricing.alt_enabled: false only when the column says so (absent/NULL = enabled). */
+export function altFlagFromRow(r: Record<string, unknown> | null | undefined): boolean {
+  const v = r?.alt_enabled;
+  return !(v === false || v === 'false' || v === 'f');
 }
 
 /** When the alternate list applies: [startHour, endHour) in timeZone. */
@@ -110,8 +119,19 @@ export const ALT_WINDOW = { timeZone: 'America/New_York', startHour: 0, endHour:
 
 const altHourIn = new Intl.DateTimeFormat('en-US', { timeZone: ALT_WINDOW.timeZone, hour: 'numeric', hourCycle: 'h23' });
 
-/** ALT_PRICING=off disables the alternate list (tests). */
-export const altPricingEnabled = (): boolean => process.env.ALT_PRICING !== 'off';
+// The live on/off switch for the alternate list: call_pricing.alt_enabled (2026-12-01).
+//   UPDATE call_pricing SET alt_enabled = false;   -- standard prices around the clock
+// The ARI apps take it from the row (CallPricing.altEnabled, reloaded on call_pricing_notify); the
+// API's plan/item prices (planAt/pricesAt) are synchronous, so each API process copies the column
+// into this flag (api billing/alt-flag.ts, every 15 s, and on every billing tick).
+let altFlag = true;
+/** Sets this process's copy of call_pricing.alt_enabled. */
+export function setAltPricingFlag(on: boolean): void {
+  altFlag = on;
+}
+
+/** ALT_PRICING=off (tests) or call_pricing.alt_enabled=false disable the alternate list. */
+export const altPricingEnabled = (): boolean => process.env.ALT_PRICING !== 'off' && altFlag;
 
 /** True while the alternate list applies (never with ALT_PRICING=off). */
 export function inAltWindow(now: Date = new Date()): boolean {
@@ -129,10 +149,16 @@ export const callPricingAt = (now: Date = new Date(), lists: CallPricingLists = 
  * taken from the row's lists (`base.lists`, reloaded on every call_pricing change) or else
  * CALL_PRICING. The current columns follow the list only once a minute (billing scheduler), so a
  * leg ending just after a switch would otherwise be rated with the previous list. The other fields
- * come from `base` (the row). With ALT_PRICING=off, `base` unchanged.
+ * come from `base` (the row). With ALT_PRICING=off, `base` unchanged. With the row's alt_enabled
+ * false, the standard list at any hour (even while the current columns still hold the alternate
+ * list, until the next billing tick rewrites them).
  */
 export function callPricingForLeg(base: CallPricing, endedAt: Date): CallPricing {
-  return altPricingEnabled() ? { ...base, ...callPricingAt(endedAt, base.lists ?? CALL_PRICING) } : base;
+  if (process.env.ALT_PRICING === 'off') return base;
+  const lists = base.lists ?? CALL_PRICING;
+  // !altPricingEnabled() here = this process's copy of the flag is off (API).
+  if (base.altEnabled === false || !altPricingEnabled()) return { ...base, ...lists.standard };
+  return { ...base, ...callPricingAt(endedAt, lists) };
 }
 
 export const PRICE_CEILINGS = {
