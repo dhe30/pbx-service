@@ -343,6 +343,40 @@ describe('§3 Attended transfer', () => {
     expect(h.ctx.bus.size).toBe(0); // no leaked subscriptions
   });
 
+  // pbx-7 core 2026-11-30 21:37: Asterisk's transfer-progress notify (ari_notify) reads the Replaces
+  // dialog's channel without a reference; we hung that leg (the phone's consult leg) up at the same
+  // moment, Asterisk locked the freed channel and the heap was corrupted. The consult leg now stays
+  // up until a grace period after transfer_progress (the phone hangs it up itself after the NOTIFY).
+  it('attended transfer: the phone\'s consult leg is hung up only after transfer_progress, not before', async () => {
+    const { h, a, caller, agent } = await connectedCall();
+    h.ari.hold(agent);
+    await until(() => h.ari.channels.get(caller)!.moh);
+    const consult = h.ari.deviceCall(a.ext['101']!.sip, '102');
+    const target = await until(() => h.ari.peerOf(consult), 2000, 'consult connected');
+    const order: string[] = [];
+    const progress = h.ari.transferProgress.bind(h.ari);
+    h.ari.transferProgress = async (ch, st) => {
+      order.push(`progress:${ch}`);
+      return progress(ch, st);
+    };
+    const hangup = h.ari.hangup.bind(h.ari);
+    h.ari.hangup = async (ch, reason) => {
+      order.push(`hangup:${ch}`);
+      return hangup(ch, reason);
+    };
+    h.ari.referAttended(agent, consult);
+    await until(() => h.ari.peerOf(caller) === target, 2000, 'caller joined with 102');
+    await until(() => !h.ari.channels.has(consult), 2000, 'consult leg dropped');
+    const p = order.indexOf(`progress:${agent}`);
+    expect(p).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf(`hangup:${consult}`)).toBeGreaterThan(p);
+    h.ari.remoteHangup(target);
+    await until(() => !h.ari.channels.has(caller));
+    await h.settle();
+    expect(h.ctx.conversations.size).toBe(0);
+    expect(h.ctx.bus.size).toBe(0);
+  });
+
   // Live 2026-11-30 (Sullivan Brewing, 15:16 UTC): the caller's call was on pbx-5, 111's consult
   // call to 103 on pbx-6 (pbx-5 full, 503 failover). The REFER was treated as blind: 103 rang
   // again while still talking to 111 ("heard the transferring extension, 0.0 s of the caller").
@@ -803,8 +837,10 @@ describe('§5 CDRs of transferred calls', () => {
     expect(child.answeredAt!.getTime()).toBe(child.startedAt.getTime()); // 102 was already on the line
     expect(child.endedAt.getTime()).toBe(main.endedAt.getTime());
     expect(consultRow).toMatchObject({ direction: 'internal', fromExtension: '101', toExtension: '102', outcome: 'answered' });
-    // The consult call ends at the transfer, the joined call later.
-    expect(consultRow.endedAt.getTime()).toBeLessThanOrEqual(child.startedAt.getTime() + 5);
+    // The consult call ends at the transfer (plus the 1 s grace before we hang the phone's consult
+    // leg up = 10 ms here; a real phone hangs it up itself right after the NOTIFY), the joined call later.
+    expect(consultRow.endedAt.getTime()).toBeLessThanOrEqual(child.startedAt.getTime() + 10 + 15);
+    expect(consultRow.endedAt.getTime()).toBeLessThan(main.endedAt.getTime());
   });
 
   it('call waiting attended transfer between two callers: no extension child row', async () => {

@@ -5,6 +5,10 @@
 # Target OS: Debian 13 (trixie) or 12 (bookworm). Repos below use the detected codename.
 kamailio_version: "60"            # deb.kamailio.org/kamailio60 -> Kamailio 6.0.x
 asterisk_version: "22.11.0"       # built from source (Asterisk is not packaged for Debian)
+# Our source patches on top of it (telephony/asterisk/patches; roles/asterisk defaults). 0001 fixes
+# the heap-corruption aborts of 2026-11-16..12-01 (docs/incidents/2026-12-01-asterisk-heap-corruption.md).
+asterisk_patches:
+  - 0001-res_pjsip_refer-ari_notify-channel-reference.patch
 rtpengine_release: "26.0"         # rtpengine.dfx.at LTS line (built with transcoding + bcg729)
 postgres_version: "16"            # apt.postgresql.org
 garage_version: "v2.5.0"

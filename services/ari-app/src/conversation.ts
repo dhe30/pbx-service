@@ -49,6 +49,8 @@ interface ReleaseCommand {
   type: '_Release';
   channelId: string;
   done: () => void;
+  /** Hang up our remaining parties only once this settles (attended transfer: see transfer()). */
+  hangupAfter?: Promise<void>;
 }
 
 /** A leg that came in with INVITE/Replaces is taking `old`'s place (replaceParty). */
@@ -72,6 +74,21 @@ export const REPLACES_USER = 'pbx-replaces';
 export const REPLACES_HEADER_VAR = 'PJSIP_HEADER(add,Replaces)';
 /** How long the other node has to take it (Kamailio tries each node, ~ms each; 2 s for a dead one). */
 const REPLACES_TIMEOUT_SEC = 8;
+/**
+ * Attended transfer: how long the phone's consult leg stays up after we report the transfer's
+ * progress (transfer_progress), before the consult conversation hangs it up.
+ *
+ * Asterisk 22 (res_pjsip_refer.c ari_notify, still so on master 2026-12-01) reads the Replaces
+ * dialog's channel pointer (other_session->channel) without a reference when it publishes that
+ * progress. Hanging the consult leg up at the same moment let it be freed in between: Asterisk then
+ * locked a freed ast_channel, which corrupted the heap and aborted it minutes later (pbx-7 core
+ * 2026-11-30 21:37: thread in ast_refer_notify_transfer_request -> pthread_mutex_lock on the freed
+ * channel, "malloc(): unsorted double linked list corrupted"). The phone hangs the leg up itself
+ * after the NOTIFY anyway; we only make sure it isn't us racing the notify.
+ */
+const TRANSFER_NOTIFY_GRACE_SEC = 1;
+/** Upper bound on waiting for hangupAfter (it always settles; this is a backstop). */
+const HANGUP_AFTER_MAX_SEC = 10;
 
 export interface ConversationOptions {
   record: boolean;
@@ -85,6 +102,8 @@ export class Conversation {
   private readonly holding = new Set<string>();
   private readonly moh = new Set<string>();
   private readonly released = new Set<string>();
+  /** Set by releaseParty: the end of this conversation waits for it before hanging up its parties. */
+  private hangupAfter: Promise<void> | null = null;
   private sub: Subscription<AriEvent> | null = null;
   private rec: Recording | null = null;
   /** Who each party is (for the CDR row a transfer starts). */
@@ -150,6 +169,7 @@ export class Conversation {
         const ev = (await sub.next()) as AriEvent | ReleaseCommand | ReplaceCommand | null;
         if (!ev) break;
         if (ev.type === '_Release') {
+          this.hangupAfter = ev.hangupAfter ?? null;
           await this.release(ev.channelId);
           ev.done();
           end = { reason: 'released' };
@@ -183,6 +203,11 @@ export class Conversation {
       for (const p of this.parties) if (ctx.conversations.get(p) === this) ctx.conversations.delete(p);
       for (const p of [...this.holding]) this.holding.delete(p);
       if (this.rec) await this.finishRecording(true);
+      if (this.hangupAfter) {
+        let t: NodeJS.Timeout | undefined;
+        await Promise.race([this.hangupAfter, new Promise<void>((r) => (t = setTimeout(r, ms(ctx, HANGUP_AFTER_MAX_SEC))))]);
+        clearTimeout(t);
+      }
       const keep = end.reason === 'blind_transfer' ? end.remaining : null;
       for (const p of this.parties) {
         if (p === keep || this.released.has(p)) continue;
@@ -202,9 +227,9 @@ export class Conversation {
    * driving it, don't hang it up) and end this conversation (the transferring phone's leg here is
    * hung up). Resolves once the channel is out of our bridge.
    */
-  releaseParty(channelId: string): Promise<void> {
+  releaseParty(channelId: string, hangupAfter?: Promise<void>): Promise<void> {
     return new Promise((done) => {
-      const cmd: ReleaseCommand = { type: '_Release', channelId, done };
+      const cmd: ReleaseCommand = { type: '_Release', channelId, done, hangupAfter };
       if (this.sub) (this.sub as unknown as { push(e: unknown): void }).push(cmd);
       else done();
     });
@@ -272,9 +297,19 @@ export class Conversation {
       if (!target) return null;
       metrics.transfersTotal.inc({ kind: 'attended' });
       s.log.info({ transferer, remaining, target }, 'attended transfer');
-      await consult.releaseParty(target); // consult conversation ends, hangs up the phone's consult leg
-      // The consult call keeps its own rows (the phone's call to the target, ended now).
-      await this.joinTarget(transferer, remaining, target, consult.whoIs(target));
+      // The consult conversation ends and hangs up the phone's consult leg (the REFER's Replaces
+      // dialog), but only TRANSFER_NOTIFY_GRACE_SEC after our transfer_progress: see that constant
+      // (Asterisk heap corruption when the two race).
+      let reported!: () => void;
+      const progressReported = new Promise<void>((r) => (reported = r));
+      const hangupAfter = progressReported.then(() => new Promise<void>((r) => setTimeout(r, ms(ctx, TRANSFER_NOTIFY_GRACE_SEC))));
+      try {
+        await consult.releaseParty(target, hangupAfter);
+        // The consult call keeps its own rows (the phone's call to the target, ended now).
+        await this.joinTarget(transferer, remaining, target, consult.whoIs(target), reported);
+      } finally {
+        reported(); // also when joining failed: never keep the consult leg up for nothing
+      }
       return null; // keep driving the joined call
     }
 
@@ -327,7 +362,13 @@ export class Conversation {
    * Attended transfer, last step: `target` (the consult call's other party, or the leg that
    * replaced the consult call on another node) takes the transferring phone's place in our bridge.
    */
-  private async joinTarget(transferer: string, remaining: string, target: string, targetIs: Party | null): Promise<void> {
+  private async joinTarget(
+    transferer: string,
+    remaining: string,
+    target: string,
+    targetIs: Party | null,
+    onProgressReported?: () => void,
+  ): Promise<void> {
     const { ctx, s } = this;
     this.clearHoldOf(transferer);
     // Rebind first so the transferring phone hanging up doesn't end this call flow.
@@ -353,6 +394,7 @@ export class Conversation {
     await ctx.ari.addToBridge(this.bridgeId, [target]);
     await this.enableAriTransfer(target);
     await ctx.ari.transferProgress(transferer, 'channel_answered').catch(() => {});
+    onProgressReported?.();
     await ctx.ari.hangupQuietly(transferer).catch(() => {});
     // The part that recorded the phone that just left continues on the party that joined.
     await this.movePart(transferer, target);

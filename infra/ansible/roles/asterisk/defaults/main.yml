@@ -14,11 +14,19 @@ asterisk_udp_rmem_max: 4194304
 # `asterisk -V` says which commit runs and the role rebuilds only when the pin changes).
 asterisk_git_commit: ""
 asterisk_git_label: "22"
-asterisk_build_version: "{{ (asterisk_git_label ~ '-' ~ asterisk_git_commit[:10]) if asterisk_git_commit else asterisk_version }}"
+# Source patches applied before configure: file names in telephony/asterisk/patches/ (patch -p1),
+# set in group_vars. A patched build is labelled "<version>-p<hash of the list>" (`asterisk -V`) and
+# is unpacked into its own tree (/usr/src/pbx-<label>/), so changing the list rebuilds from clean
+# sources and never leaves a half-patched tree. 2026-12-01: res_pjsip_refer ari_notify
+# use-after-free = the heap-corruption aborts (docs/incidents/2026-12-01-asterisk-heap-corruption.md).
+asterisk_patches: []
+asterisk_patch_tag: "{{ ('-p' ~ (asterisk_patches | join(',') | hash('md5'))[:6]) if asterisk_patches else '' }}"
+asterisk_build_version: "{{ ((asterisk_git_label ~ '-' ~ asterisk_git_commit[:10]) if asterisk_git_commit else asterisk_version) ~ asterisk_patch_tag }}"
 asterisk_src_url: >-
   {{ ('https://github.com/asterisk/asterisk/archive/' ~ asterisk_git_commit ~ '.tar.gz') if asterisk_git_commit
      else ('https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-' ~ asterisk_version ~ '.tar.gz') }}
-asterisk_src_dir: "/usr/src/asterisk-{{ asterisk_git_commit if asterisk_git_commit else asterisk_version }}"
+asterisk_src_parent: "{{ ('/usr/src/pbx-' ~ asterisk_build_version) if asterisk_patches else '/usr/src' }}"
+asterisk_src_dir: "{{ asterisk_src_parent }}/asterisk-{{ asterisk_git_commit if asterisk_git_commit else asterisk_version }}"
 # Extra compile options (menuselect MENUSELECT_CFLAGS names); changing them rebuilds Asterisk on the
 # next run (pbx-asterisk-build.yml drains the node first). Supported: MALLOC_DEBUG (Asterisk's own
 # allocator checks: fences around every block, freed memory kept to catch use-after-free, reports

@@ -1,0 +1,63 @@
+From: pbx-service team
+Subject: [PATCH] res_pjsip_refer: hold a reference on the Replaces dialog's channel for ARI progress
+
+ari_notify() passed other_session->channel to ast_refer_notify_transfer_request(). That pointer
+is not a reference: chan_pjsip's hangup clears it, and the channel can be freed right after.
+ari_notify() runs on the TRANSFERER's serializer, so when the Replaces dialog (the phone's consult
+leg of an attended transfer) hung up at the same time, ast_ari_transfer_message_create() /
+ast_bridge_transfer_acquire_bridge() locked a freed ast_channel. pthread_mutex_lock() wrote
+__lock = 2 into the freed chunk's glibc fd pointer, and a later malloc/free aborted with
+"malloc(): unsorted double linked list corrupted" (or SIGSEGV in malloc_consolidate).
+Seen in 10 of 10 core dumps (Asterisk 22.11.0 and 22 branch 25b77cd, 2026-11-27..12-01), each with
+a thread still blocked in ari_notify -> ast_refer_notify_transfer_request on the freed channel.
+
+Take a channel reference while the dialog is locked, when the REFER arrives (the consult call is
+up then), and pass that to ast_refer_notify_transfer_request().
+
+Applies to 22.11.0, the 22 branch and master (2026-12-01).
+---
+--- a/res/res_pjsip_refer.c
++++ b/res/res_pjsip_refer.c
+@@ -52,6 +52,15 @@
+ 	struct ast_channel *transferer_chan;
+ 
+ 	struct ast_sip_session *other_session;
++	/*!
++	 * \brief The channel of other_session when the REFER arrived (holds a reference)
++	 *
++	 * other_session->channel is not a reference: chan_pjsip clears it when that channel hangs up,
++	 * and the channel can be freed right after. ari_notify() runs on the transferer's serializer
++	 * and used to read other_session->channel there, so a Replaces dialog hanging up at the same
++	 * time left it locking a freed channel (heap corruption, later glibc abort).
++	 */
++	struct ast_channel *other_chan;
+ 
+ 	char exten[AST_MAX_EXTENSION];
+ 	char *referred_by;
+@@ -116,6 +125,7 @@
+ 
+ 	ao2_cleanup(state->transferer);
+ 	ao2_cleanup(state->other_session);
++	ast_channel_cleanup(state->other_chan);
+ 	ast_channel_cleanup(state->transferer_chan);
+ 	ast_free(state->referred_by);
+ 	ast_free(state->protocol_id);
+@@ -153,7 +163,7 @@
+ 
+ 	res = ast_refer_notify_transfer_request(state->transferer_chan, state->referred_by,
+ 						 state->exten, state->protocol_id,
+-						 state->other_session ? state->other_session->channel : NULL,
++						 state->other_chan,
+ 						 state->params, state->last_response);
+ 	SCOPE_EXIT_RTN_VALUE(res, "%s: done: %d\n", ast_channel_name(state->transferer_chan), res);
+ }
+@@ -1628,6 +1638,9 @@
+ 		dlg = pjsip_ua_find_dialog(&replaces->call_id, &replaces->to_tag, &replaces->from_tag, PJ_TRUE);
+ 		if (dlg) {
+ 			state->other_session = ast_sip_dialog_get_session(dlg);
++			if (state->other_session && state->other_session->channel) {
++				state->other_chan = ast_channel_ref(state->other_session->channel);
++			}
+ 			pjsip_dlg_dec_lock(dlg);
+ 		}
+ 

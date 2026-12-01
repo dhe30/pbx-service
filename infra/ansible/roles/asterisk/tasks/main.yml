@@ -51,21 +51,45 @@
           - libopus-dev
         update_cache: true
 
+    - name: Source directory for a patched build
+      ansible.builtin.file:
+        path: "{{ asterisk_src_parent }}"
+        state: directory
+        mode: "0755"
+
     - name: Download and unpack Asterisk source
       ansible.builtin.unarchive:
         src: "{{ asterisk_src_url }}"
-        dest: /usr/src
+        dest: "{{ asterisk_src_parent }}"
         remote_src: true
         creates: "{{ asterisk_src_dir }}/configure"
 
+    - name: Copy source patches
+      ansible.builtin.copy:
+        src: "{{ repo_root }}/telephony/asterisk/patches/{{ item }}"
+        dest: "{{ asterisk_src_parent }}/{{ item }}"
+        mode: "0644"
+      loop: "{{ asterisk_patches }}"
+
+    # The marker makes a re-run (e.g. after a failed compile) skip patches already applied.
+    - name: Apply source patches
+      ansible.builtin.shell: |
+        set -e
+        patch -p1 --forward --batch < {{ asterisk_src_parent }}/{{ item }}
+        touch .pbx-patched-{{ item }}
+      args:
+        chdir: "{{ asterisk_src_dir }}"
+        creates: "{{ asterisk_src_dir }}/.pbx-patched-{{ item }}"
+      loop: "{{ asterisk_patches }}"
+
     # A git archive has no .version (release tarballs do); without it the build calls itself
-    # "UNKNOWN__..." and every run would rebuild.
-    - name: Version label for a git commit build
+    # "UNKNOWN__..." and every run would rebuild. A patched build gets its label here too.
+    - name: Version label for a git commit or patched build
       ansible.builtin.copy:
         dest: "{{ asterisk_src_dir }}/.version"
         content: "{{ asterisk_build_version }}\n"
         mode: "0644"
-      when: asterisk_git_commit | length > 0
+      when: asterisk_git_commit | length > 0 or asterisk_patches | length > 0
 
     # Bundled pjproject = the exact PJSIP version Asterisk is tested with (downloaded at build).
     - name: Configure
