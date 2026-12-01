@@ -46,6 +46,9 @@
 // lists), standard incoming toll-free $0.018 per minute (shared billing.ts).
 // REPRICED (2026-11-30, migration 20261130010000_tf_in_standard_0_022.sql): standard incoming
 // toll-free $0.022 per minute; nothing else changed.
+// REPRICED (2026-12-01, migration 20261201010000_call_pricing_2026_12_01.sql, set live first by
+// UPDATE): per-minute US $0.0065, incoming toll-free $0.0205, international x1.04, one list around
+// the clock (alt_enabled = false). Plan and item prices unchanged.
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
