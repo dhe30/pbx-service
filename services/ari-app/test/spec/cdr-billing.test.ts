@@ -292,7 +292,8 @@ describe('§5 Per-minute price change without a restart', () => {
     const [before] = await db.sql`select to_jsonb(p) as row from call_pricing p`;
     try {
       // What an operator runs to change prices; the call_pricing_notify trigger makes nodes reload.
-      await db.sql`update call_pricing set std_toll_free_in_per_min = 0.017, alt_toll_free_in_per_min = 0.009`;
+      // alt_enabled: the migrations leave the alternate list switched off (2026-12-01); this test needs it.
+      await db.sql`update call_pricing set std_toll_free_in_per_min = 0.017, alt_toll_free_in_per_min = 0.009, alt_enabled = true`;
       const w = new CdrWriter(null, repo, async () => (await repo.loadRates()).pricing, log, 5);
       const a = await new Account(db.sql).create();
       const tf = { direction: 'incoming' as const, vendor: null, chargeClass: 'toll_free_in' as const, costPerMin: 0.025 };
@@ -304,8 +305,8 @@ describe('§5 Per-minute price change without a restart', () => {
       const rows = (await a.cdrs()).sort((x, y) => +x.startedAt - +y.startedAt);
       expect(rows.map((r) => Number(r.charge))).toEqual([(96 * 0.009) / 60, (96 * 0.017) / 60].map((c) => Number(c.toFixed(6))));
     } finally {
-      const r = before!.row as Record<string, number | null>;
-      await db.sql`update call_pricing set std_toll_free_in_per_min = ${r.std_toll_free_in_per_min}, alt_toll_free_in_per_min = ${r.alt_toll_free_in_per_min}`;
+      const r = before!.row as Record<string, number | boolean | null>;
+      await db.sql`update call_pricing set std_toll_free_in_per_min = ${r.std_toll_free_in_per_min as number}, alt_toll_free_in_per_min = ${r.alt_toll_free_in_per_min as number}, alt_enabled = ${r.alt_enabled !== false}`;
       vi.unstubAllEnvs();
     }
   });
@@ -324,8 +325,8 @@ describe('§5 Per-minute price change without a restart', () => {
       await w.drain();
       expect((await a.cdrs()).map((r) => Number(r.charge))).toEqual([Number(((96 * 0.017) / 60).toFixed(6))]);
     } finally {
-      const r = before!.row as Record<string, number | null>;
-      await db.sql`update call_pricing set std_toll_free_in_per_min = ${r.std_toll_free_in_per_min ?? null}, alt_toll_free_in_per_min = ${r.alt_toll_free_in_per_min ?? null}, alt_enabled = true`;
+      const r = before!.row as Record<string, number | boolean | null>;
+      await db.sql`update call_pricing set std_toll_free_in_per_min = ${(r.std_toll_free_in_per_min as number) ?? null}, alt_toll_free_in_per_min = ${(r.alt_toll_free_in_per_min as number) ?? null}, alt_enabled = ${r.alt_enabled !== false}`;
       vi.unstubAllEnvs();
     }
   });
