@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { billingPeriod, type Sql } from '@pbx/shared';
+import { billingPeriod, setAltPricingFlag, type Sql } from '@pbx/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ACCESS_COOKIE } from '../src/auth.js';
@@ -92,6 +92,25 @@ describe('catalog', () => {
       expect(inAltWindow(inside)).toBe(false);
       expect(planAt(inside)).toBe(STANDARD_PLAN);
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('call_pricing.alt_enabled=false: the standard list at night too (plan, items, renewals, per minute)', () => {
+    vi.stubEnv('ALT_PRICING', 'on');
+    const inside = new Date('2026-11-23T07:00:00Z'); // 02:00 New York
+    try {
+      expect(planAt(inside)).toBe(ALT_PLAN);
+      setAltPricingFlag(false);
+      expect(inAltWindow(inside)).toBe(false);
+      expect(planAt(inside)).toBe(STANDARD_PLAN);
+      expect(pricesAt(inside)).toBe(STANDARD_PRICES);
+      expect(listPriceCents('extension', null, inside)).toBe(STANDARD_PRICES.extensionCents);
+      expect(callPricingAt(inside)).toBe(CALL_PRICING.standard);
+      setAltPricingFlag(true);
+      expect(planAt(inside)).toBe(ALT_PLAN);
+    } finally {
+      setAltPricingFlag(true);
       vi.unstubAllEnvs();
     }
   });

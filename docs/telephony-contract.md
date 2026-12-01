@@ -191,6 +191,9 @@ Use the expression exactly as written (it must match the index).
   columns. Changing a per-minute price is one UPDATE, live on every node without a restart:
   `UPDATE call_pricing SET std_toll_free_in_per_min = 0.018;`. NULL in a list's columns = the
   code's `CALL_PRICING` (`@pbx/shared` billing.ts).
+- Night list switch (2026-12-01): `alt_enabled boolean NOT NULL DEFAULT true`. `false` = the standard
+  list around the clock, for per-minute prices (ARI app, on the row reload) and for plan/item prices
+  (each API process re-reads the column every 15 s): `UPDATE call_pricing SET alt_enabled = false;`.
 - `rate_decks(vendor, prefix, destination, per_min)`: the vendor CSVs. Import with
   `DATABASE_URL=... npm run rates:import -w @pbx/ari-app -- us us-vendor-rates.csv` (and `intl`).
   Longest prefix wins (`PrefixTable`).

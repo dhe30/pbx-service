@@ -309,4 +309,24 @@ describe('§5 Per-minute price change without a restart', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('alt_enabled = false: a leg ending at night is rated with the standard list', async () => {
+    vi.stubEnv('ALT_PRICING', 'on');
+    const repo = makeHarness(db.sql).ctx.repo;
+    const [before] = await db.sql`select to_jsonb(p) as row from call_pricing p`;
+    try {
+      await db.sql`update call_pricing set std_toll_free_in_per_min = 0.017, alt_toll_free_in_per_min = 0.009, alt_enabled = false`;
+      const w = new CdrWriter(null, repo, async () => (await repo.loadRates()).pricing, log, 5);
+      const a = await new Account(db.sql).create();
+      const tf = { direction: 'incoming' as const, vendor: null, chargeClass: 'toll_free_in' as const, costPerMin: 0.025 };
+      const night = new Date('2026-11-04T07:00:00Z'); // 02:00 New York
+      await w.submit(leg(a, { ...tf, startedAt: night.toISOString(), answeredAt: new Date(night.getTime() + 2000).toISOString(), endedAt: new Date(night.getTime() + 97_000).toISOString() }));
+      await w.drain();
+      expect((await a.cdrs()).map((r) => Number(r.charge))).toEqual([Number(((96 * 0.017) / 60).toFixed(6))]);
+    } finally {
+      const r = before!.row as Record<string, number | null>;
+      await db.sql`update call_pricing set std_toll_free_in_per_min = ${r.std_toll_free_in_per_min ?? null}, alt_toll_free_in_per_min = ${r.alt_toll_free_in_per_min ?? null}, alt_enabled = true`;
+      vi.unstubAllEnvs();
+    }
+  });
 });

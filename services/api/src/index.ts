@@ -2,6 +2,7 @@ import { createDb, isPostgresClosedSocketWrite } from '@pbx/shared';
 import { hostname } from 'node:os';
 import { buildApp } from './app.js';
 import { FfmpegConverter } from './audio.js';
+import { startAltPricingFlagRefresh } from './billing/alt-flag.js';
 import { startBillingScheduler } from './billing/scheduler.js';
 import { HttpStripeClient } from './billing/stripe.js';
 import { ConfigError, loadConfig } from './config.js';
@@ -48,6 +49,9 @@ async function main(): Promise<void> {
           }),
   });
 
+  // Night price list switch (call_pricing.alt_enabled), read before serving any price.
+  const stopAltFlag = await startAltPricingFlagRefresh(sql, app.log.child({ component: 'billing' }));
+
   const stopBilling = cfg.BILLING_SCHEDULER
     ? startBillingScheduler({ sql, stripe, store, log: app.log.child({ component: 'billing' }) }, cfg.BILLING_TICK_SEC * 1000)
     : async () => {};
@@ -67,6 +71,7 @@ async function main(): Promise<void> {
 
     await new Promise((r) => setTimeout(r, cfg.SHUTDOWN_DRAIN_MS));
     try {
+      stopAltFlag();
       await stopBilling(); // lets a running tick finish its current step
       await app.close(); // stops accepting connections, waits for in-flight requests
       await sql.end({ timeout: 5 });
