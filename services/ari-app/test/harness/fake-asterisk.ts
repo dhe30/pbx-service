@@ -162,6 +162,7 @@ export class FakeAsterisk implements Ari {
   referBlind(channelId: string, target: string): void {
     this.emit({
       type: 'ChannelTransfer',
+      state: 'invalid', // what Asterisk 22 sends for the REFER itself (no progress yet)
       refer_to: { requested_destination: { protocol_id: 'sip', destination: `sip:${target}@group.test` } },
       referred_by: { source_channel: this.chan(this.need(channelId)) },
     });
@@ -171,6 +172,7 @@ export class FakeAsterisk implements Ari {
   referAttended(channelId: string, consultChannelId: string, target = 'x'): void {
     this.emit({
       type: 'ChannelTransfer',
+      state: 'invalid', // what Asterisk 22 sends for the REFER itself (no progress yet)
       refer_to: {
         requested_destination: { protocol_id: 'sip', destination: `sip:${target}@group.test` },
         destination_channel: this.chan(this.need(consultChannelId)),
@@ -187,6 +189,7 @@ export class FakeAsterisk implements Ari {
   referAttendedRemote(channelId: string, target: string, replacesCallId = 'consult-elsewhere@test'): void {
     this.emit({
       type: 'ChannelTransfer',
+      state: 'invalid', // what Asterisk 22 sends for the REFER itself (no progress yet)
       refer_to: {
         requested_destination: {
           protocol_id: replacesCallId,
@@ -255,6 +258,7 @@ export class FakeAsterisk implements Ari {
     const c = this.need(channelId);
     c.hangupReason = reason;
     this.hangups.push({ channelId, reason });
+    this.transferTimeline.push(`hangup:${channelId}`);
     this.destroy(channelId, CAUSE[reason]);
   }
 
@@ -356,8 +360,29 @@ export class FakeAsterisk implements Ari {
     this.need(channelId).vars[variable] = value;
   }
 
+  /**
+   * Like Asterisk 22: the POST only queues the REFER progress notify (framehook -> serializer); the
+   * notify (ari_notify) runs later and ends by publishing ChannelTransfer with the new state on the
+   * transferer. `transferNotifyMs` = that delay; null = never (a notify that doesn't come).
+   */
+  transferNotifyMs: number | null = 2;
+  /** Order of transfer notifies published and channels hung up (assertions on their order). */
+  readonly transferTimeline: string[] = [];
+
   async transferProgress(channelId: string, states: TransferProgressState): Promise<void> {
     this.transferProgressLog.push({ channelId, state: states });
+    const c = this.need(channelId);
+    if (this.transferNotifyMs === null) return;
+    const state = states === 'channel_unavailable' ? 'channel_declined' : states;
+    setTimeout(() => {
+      this.transferTimeline.push(`notify:${channelId}:${state}`);
+      this.emit({
+        type: 'ChannelTransfer',
+        state,
+        refer_to: { requested_destination: { destination: 'x' } },
+        referred_by: { source_channel: this.chan(c) },
+      });
+    }, this.transferNotifyMs);
   }
 
   async createBridge(bridgeId: string): Promise<Bridge> {

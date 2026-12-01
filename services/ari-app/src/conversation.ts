@@ -75,20 +75,28 @@ export const REPLACES_HEADER_VAR = 'PJSIP_HEADER(add,Replaces)';
 /** How long the other node has to take it (Kamailio tries each node, ~ms each; 2 s for a dead one). */
 const REPLACES_TIMEOUT_SEC = 8;
 /**
- * Attended transfer: how long the phone's consult leg stays up after we report the transfer's
- * progress (transfer_progress), before the consult conversation hangs it up.
+ * Attended transfer: after we report the transfer's progress (transfer_progress), wait for
+ * Asterisk's progress notify to finish before the phone's consult leg (and the transferring leg)
+ * are hung up. At most this long; normally milliseconds.
  *
  * Asterisk 22 (res_pjsip_refer.c ari_notify, still so on master 2026-12-01) reads the Replaces
- * dialog's channel pointer (other_session->channel) without a reference when it publishes that
- * progress. Hanging the consult leg up at the same moment let it be freed in between: Asterisk then
- * locked a freed ast_channel, which corrupted the heap and aborted it minutes later (pbx-7 core
- * 2026-11-30 21:37: thread in ast_refer_notify_transfer_request -> pthread_mutex_lock on the freed
- * channel, "malloc(): unsorted double linked list corrupted"). The phone hangs the leg up itself
- * after the NOTIFY anyway; we only make sure it isn't us racing the notify.
+ * dialog's channel (other_session->channel = the phone's consult leg) WITHOUT a reference while it
+ * builds that notify. transfer_progress only queues the notify (framehook -> serializer), so it
+ * runs after our POST returns. Hanging the consult leg up meanwhile let it be freed in between:
+ * Asterisk locked a freed ast_channel and the heap was corrupted (all 10 cores, 2026-11-30..12-01;
+ * docs/incidents/2026-12-01-asterisk-heap-corruption.md). ari_notify ends by publishing
+ * ChannelTransfer with the new state on the transferring channel, after its last use of the consult
+ * leg (the event holds snapshots only), so that event is the "done" signal. Our Asterisk patch
+ * (telephony/asterisk/patches/0001) removes the race on the Asterisk side too.
  */
-const TRANSFER_NOTIFY_GRACE_SEC = 1;
+const TRANSFER_NOTIFY_WAIT_SEC = 3;
 /** Upper bound on waiting for hangupAfter (it always settles; this is a backstop). */
 const HANGUP_AFTER_MAX_SEC = 10;
+
+/** A ChannelTransfer for a REFER itself, not a progress notify we caused (state channel_*). */
+function isRefer(ev: ChannelTransfer): boolean {
+  return ev.state === undefined || ev.state === 'invalid';
+}
 
 export interface ConversationOptions {
   record: boolean;
@@ -186,6 +194,8 @@ export class Conversation {
           continue;
         }
         if (ev.type === 'ChannelTransfer') {
+          // Our own transfer_progress comes back as ChannelTransfer(state channel_*): not a REFER.
+          if (!isRefer(ev)) continue;
           const r = await this.transfer(ev);
           if (r) {
             end = r;
@@ -298,11 +308,10 @@ export class Conversation {
       metrics.transfersTotal.inc({ kind: 'attended' });
       s.log.info({ transferer, remaining, target }, 'attended transfer');
       // The consult conversation ends and hangs up the phone's consult leg (the REFER's Replaces
-      // dialog), but only TRANSFER_NOTIFY_GRACE_SEC after our transfer_progress: see that constant
-      // (Asterisk heap corruption when the two race).
+      // dialog), but only once Asterisk's notify of our transfer_progress is done: see
+      // TRANSFER_NOTIFY_WAIT_SEC (Asterisk heap corruption when the two race).
       let reported!: () => void;
-      const progressReported = new Promise<void>((r) => (reported = r));
-      const hangupAfter = progressReported.then(() => new Promise<void>((r) => setTimeout(r, ms(ctx, TRANSFER_NOTIFY_GRACE_SEC))));
+      const hangupAfter = new Promise<void>((r) => (reported = r));
       try {
         await consult.releaseParty(target, hangupAfter);
         // The consult call keeps its own rows (the phone's call to the target, ended now).
@@ -393,7 +402,26 @@ export class Conversation {
     }
     await ctx.ari.addToBridge(this.bridgeId, [target]);
     await this.enableAriTransfer(target);
-    await ctx.ari.transferProgress(transferer, 'channel_answered').catch(() => {});
+    // Subscribe before the POST: the notify can be published before it returns.
+    const notified = ctx.bus.subscribe(onChannel(transferer, 'ChannelTransfer'));
+    try {
+      await ctx.ari.transferProgress(transferer, 'channel_answered');
+      const deadline = Date.now() + ms(ctx, TRANSFER_NOTIFY_WAIT_SEC);
+      for (;;) {
+        const left = deadline - Date.now();
+        const ev = left > 0 ? await notified.next({ timeoutMs: left }) : null;
+        if (!ev) {
+          s.log.warn({ transferer }, 'attended transfer: no transfer progress notify from Asterisk in time; hanging up anyway');
+          break;
+        }
+        if (ev.state === 'channel_answered') break;
+      }
+    } catch (err) {
+      // The POST failed (channel gone): Asterisk queued no notify.
+      s.log.warn({ err, transferer }, 'attended transfer: transfer_progress failed');
+    } finally {
+      notified.close();
+    }
     onProgressReported?.();
     await ctx.ari.hangupQuietly(transferer).catch(() => {});
     // The part that recorded the phone that just left continues on the party that joined.
