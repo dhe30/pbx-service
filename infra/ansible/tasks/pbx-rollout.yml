@@ -1,6 +1,6 @@
 ---
-# Restart Asterisk / the call app on ONE pbx node without dropping calls (site.yml, pbx play,
-# serial: 1). The roles only record what needs a restart (pbx_pending_restarts, handlers with
+# Restart Asterisk / the call app on a pbx node without dropping calls (site.yml, pbx play,
+# serial: pbx_batch, default 1). The roles only record what needs a restart (pbx_pending_restarts, handlers with
 # pbx_defer_restarts); config changes Asterisk can reload were already applied live.
 #
 # Pending = recorded in this run, or left in /var/lib/pbx-restart-pending by a run that stopped
@@ -37,11 +37,64 @@
     msg: "{{ inventory_hostname }}: no restart needed, node stays in service"
   when: pbx_restarts | length == 0
 
+# Batches (-e pbx_batch=N, site.yml): every node of a batch runs the guards before any of them
+# drains, so the per-node guard in the block counts only nodes OUTSIDE the batch. These
+# batch-wide checks run first, outside the block (its rescue would catch them for one node only):
+# a refusal stops the whole play (any_errors_fatal) before anything is drained.
+- name: A batch is at most half the pbx nodes
+  ansible.builtin.assert:
+    that: (ansible_play_batch | length) <= [1, (groups['pbx'] | length) // 2] | max
+    fail_msg: >-
+      pbx_batch={{ ansible_play_batch | length }} would drain more than half of the
+      {{ groups['pbx'] | length }} pbx nodes at once. Use at most {{ [1, (groups['pbx'] | length) // 2] | max }}.
+  run_once: true
+  any_errors_fatal: true
+
+# Room for every current call on the nodes outside the batch (only for batches > 1; one node
+# at a time behaves as before). Calls in progress stay where they are, but new calls only
+# go to the others, and the drain can take up to pbx_drain_wait_min.
+- name: Calls on every pbx node (batch check)
+  ansible.builtin.command: asterisk -rx 'core show channels count'
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['pbx'] }}"
+  register: pbx_load
+  changed_when: false
+  failed_when: false
+  run_once: true
+  when:
+    - pbx_drain | default(true) | bool
+    - (ansible_play_batch | length) > 1
+
+- name: Room on the nodes outside the batch
+  ansible.builtin.assert:
+    that: (pbx_cap | int) > 0 and ((pbx_used | int) / (pbx_cap | int)) <= (pbx_batch_max_full | default(0.70) | float)
+    fail_msg: >-
+      All pbx nodes together run {{ pbx_used }} calls; the nodes outside this batch hold
+      {{ pbx_cap }} (> {{ ((pbx_batch_max_full | default(0.70) | float) * 100) | int }} % full).
+      Use a smaller pbx_batch or wait for less traffic.
+    success_msg: "{{ pbx_used }} calls now; {{ pbx_cap }} maxcalls outside the batch."
+  vars:
+    pbx_counts: "{{ pbx_load.results | map(attribute='stdout', default='') | list }}"
+    pbx_used: "{{ pbx_counts | map('regex_search', '[0-9]+(?= of [0-9]+ max active call| active call)') | map('default', '0', true) | map('int') | sum }}"
+    pbx_cap: >-
+      {{ pbx_load.results | rejectattr('item', 'in', ansible_play_batch) | map(attribute='stdout', default='')
+         | map('regex_search', '(?<= of )[0-9]+(?= max active call)') | map('default', '0', true) | map('int') | sum }}
+  run_once: true
+  any_errors_fatal: true
+  when:
+    - pbx_drain | default(true) | bool
+    - (ansible_play_batch | length) > 1
+
 - name: Drain, restart, put back
   when: pbx_restarts | length > 0
   vars:
     pbx_ds_uri: "sip:{{ private_ip }}:{{ asterisk_sip_port | default(5060) }}"
     pbx_drain_enabled: "{{ pbx_drain | default(true) | bool }}"
+    # Dispatcher URIs of every node in this batch (just this one with serial 1).
+    # (No capture groups: Jinja turns '\1' into a control character.)
+    pbx_batch_uris: >-
+      {{ ansible_play_batch | map('extract', hostvars, 'private_ip')
+         | map('regex_replace', '^', 'sip:') | map('regex_replace', '$', ':' ~ (asterisk_sip_port | default(5060))) | list }}
   block:
     # A node added to the inventory isn't in the edges' dispatcher list until the next edge deploy:
     # no call can reach it, and kamcmd dispatcher.set_state would fail for it. Then skip the guard,
@@ -68,11 +121,12 @@
       when: not (pbx_ds_known | bool)
 
     # Never take the last node out of service: with every pbx node disabled, Kamailio answers new
-    # calls "no pbx node available". Counts the OTHER set-1 destinations whose flags start with A.
-    - name: Other pbx nodes in service, per edge
+    # calls "no pbx node available". Counts the set-1 destinations outside this batch whose flags
+    # start with A.
+    - name: Other pbx nodes in service (outside this batch), per edge
       ansible.builtin.shell: |
         set -o pipefail
-        kamcmd dispatcher.list | grep -E 'URI|FLAGS' | paste - - | grep -v '{{ pbx_ds_uri }}' | grep -c 'FLAGS: A' || true
+        kamcmd dispatcher.list | grep -E 'URI|FLAGS' | paste - - | grep -vF {{ pbx_batch_uris | map('quote') | map('regex_replace', '^', '-e ') | join(' ') }} | grep -c 'FLAGS: A' || true
       args:
         executable: /bin/bash
       delegate_to: "{{ item }}"
