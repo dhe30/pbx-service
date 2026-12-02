@@ -111,7 +111,10 @@ rtpengine_media_ips: "{{ groups.get('media', []) | map('extract', hostvars, 'pri
 # restarted with set 3: media-1..10; calls tagged ;rs=2 finish on set 2, retire it after 2 h).
 # 4 since 2026-12-01 (switched live at 14:26:55 UTC on both edges, after edge-2 14:23 and edge-1
 # 14:25 restarted with set 4: media-1..13). Before, the 02:0x UTC restarts came up on 2 (stale file).
-rtpengine_media_new_calls: 4
+# 5 since 2026-12-02 (switched live on edge-2 ~12:37 UTC and edge-1 shortly after, once both edges had
+# restarted at 12:26 / 12:32 with sets 4 and 5: media-1..22; calls tagged ;rs=4 finish on set 4,
+# retire it after 2 h).
+rtpengine_media_new_calls: 5
 # Other edges, as seen from this host (empty for a single edge).
 edge_peer_ips: "{{ groups['edge'] | map('extract', hostvars, 'private_ip') | reject('equalto', private_ip) | list }}"
 # Where the public listeners bind. Same as public_ip unless the provider NATs the public IP
