@@ -90,9 +90,14 @@ aors={{ trunk.name }}
 type=aor
 ; Kamailio's INTERNAL socket (5060 on the edge faces the internet; kamailio.cfg.j2 "Listeners").
 contact=sip:{{ trunk.ip }}:{{ kamailio_internal_port }}
-; OPTIONS ping so Asterisk knows if this edge is reachable.
+; OPTIONS ping so Asterisk knows if this edge is reachable. One ping that gets no answer within
+; qualify_timeout marks the edge Unreachable until the next ping, and in that time every call to it
+; fails at once ("invalid URI 'edge-a'"). 2026-12-03 14:41-14:43 UTC: brief private-network
+; stalls and edge-1 receive-buffer drops cost ~350 ring legs fleet-wide with a 2 s timeout. 5 s
+; lets UDP retransmit the ping (0.5, 1.5, 3.5 s) before giving up; a dead edge is still detected
+; within 15 s (was 12).
 qualify_frequency=10
-qualify_timeout=2
+qualify_timeout=5
 
 [{{ trunk.name }}]
 type=identify
