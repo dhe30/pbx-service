@@ -39,8 +39,13 @@ export async function leaveVoicemail(ctx: Ctx, s: CallSession, mailboxId: string
   // Transferred to an extension that didn't answer: its row shows the voicemail too.
   if (s.transferLeg) s.transferLeg.voicemail = true;
 
-  // From before the greeting: a caller may hold while it plays.
-  const hold = new HoldState(ctx.bus.subscribe(onChannel(s.primary, 'ChannelHold', 'ChannelUnhold')));
+  // From before the greeting: a caller may hold while it plays. A caller may also already be on
+  // hold: they held while the extension rang and voicemail is its no-answer destination. Their
+  // ChannelHold came before this subscription, so start from the node's hold tracker (ctx.holds),
+  // as Conversation does. Starting from "not held", the recording's "No audio available" end looked
+  // like a normal one: goodbye + hangup and an empty file the uploader dropped (Smithtown Home
+  // Health 2026-12-03 10:40 UTC, ~34 messages in 30 h).
+  const hold = new HoldState(ctx.bus.subscribe(onChannel(s.primary, 'ChannelHold', 'ChannelUnhold')), ctx.holds.isHeld(s.primary));
   try {
     const greeting = mailbox.greetingMediaId ? await ctx.media.soundUri(t.id, mailbox.greetingMediaId) : null;
     await playOnce(ctx, s, greeting ?? DEFAULT_GREETING);
@@ -119,9 +124,11 @@ async function record(ctx: Ctx, s: CallSession, name: string, hold: HoldState): 
 
 /** Whether the caller's channel is on hold, from its ChannelHold / ChannelUnhold events. */
 class HoldState {
-  private onHold = false;
-
-  constructor(private readonly sub: Subscription<HoldEvent>) {}
+  constructor(
+    private readonly sub: Subscription<HoldEvent>,
+    /** The state when subscribing; events queued since then are applied on top. */
+    private onHold: boolean,
+  ) {}
 
   /** Applies every event delivered so far and reports the current state. */
   held(): boolean {

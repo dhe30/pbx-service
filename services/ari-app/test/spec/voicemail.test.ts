@@ -131,6 +131,33 @@ describe('§3 Voicemail: leaving a message', () => {
     await h.settle();
   });
 
+  // Smithtown Home Health 2026-12-03 10:40 UTC ("no message for extension 102"): the caller held
+  // while 102 rang and was still held when its voicemail started recording. The hold came before
+  // voicemail subscribed, so the "No audio available" end looked normal: goodbye, hangup, empty file.
+  it('caller already on hold when the ringing extension goes to voicemail: waits for them to come back', async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create();
+    const e = await a.extension({ number: '102' });
+    await db.sql`update extensions set ring_timeout_sec = 5 where id = ${e}`;
+    const did = nextDid();
+    await a.number(did, { type: 'extension', id: e });
+    const caller = h.ari.carrierCall(did, '+16315551081');
+    await until(() => h.ari.legsTo(a.ext['102']!.sip)[0], 2000, 'rings 102');
+    h.ari.hold(caller);
+    const up = await until(() => h.uploads.begun.find((u) => u.kind === 'voicemail'), 4000, 'recording');
+    await until(() => h.ari.recordings.has(up.name), 2000, 'recording started');
+    h.ari.finishRecording(up.name); // Asterisk: "No audio available" 4 s into the message
+    await sleep(100);
+    expect(h.ari.plays.filter((p) => p.channelId === caller && p.media === 'sound:vm-goodbye')).toHaveLength(0);
+    expect(h.ari.channels.has(caller)).toBe(true);
+    h.ari.unhold(caller);
+    await until(() => h.ari.channelRecordStarts.length === 2, 2000, 'recording resumed');
+    expect(h.ari.channelRecordStarts[1]).toMatchObject({ name: up.name, ifExists: 'append', beep: false });
+    h.ari.remoteHangup(caller);
+    await h.settle();
+    expect(h.uploads.finished.filter((n) => n === up.name)).toHaveLength(1);
+  });
+
   it('records as wav (Asterisk "wav" = 16-bit signed linear PCM, 8 kHz, mono)', async () => {
     const { AriClient } = await import('../../src/ari/client.js');
     const calls: { body?: string; url: string }[] = [];
