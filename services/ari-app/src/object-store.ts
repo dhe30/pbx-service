@@ -5,6 +5,12 @@ import { pipeline } from 'node:stream/promises';
 import { GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { Config } from './config.js';
 
+/**
+ * Give up on an upload after this long, SDK retries included (the spool sweep tries again). Only one
+ * sweep runs at a time, so an upload that never returned would stop every retry on this node.
+ */
+const PUT_TIMEOUT_MS = 5 * 60_000;
+
 // S3-compatible object store (Garage). Only the plain S3 API is used so the backend can change.
 export class ObjectStore {
   private readonly s3: S3Client;
@@ -39,6 +45,7 @@ export class ObjectStore {
         ContentLength: size,
         ContentType: contentType,
       }),
+      { abortSignal: AbortSignal.timeout(PUT_TIMEOUT_MS) },
     );
   }
 

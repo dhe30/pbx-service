@@ -349,6 +349,8 @@ export class Repo {
   }): Promise<void> {
     await withRetry(() =>
       this.sql.begin(async (tx) => {
+        // A blocked insert gives its connection back; the uploader tries again (uploader.ts).
+        await tx`set local statement_timeout = '20s'`;
         await tx`
           insert into media (id, tenant_id, kind, object_key, format, duration_ms, call_id)
           values (${r.mediaId}, ${r.tenantId}, ${r.kind}, ${r.objectKey}, 'wav', ${r.durationMs}, ${r.callId})
