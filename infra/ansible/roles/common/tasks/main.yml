@@ -8,6 +8,7 @@
 # stop and mask them before any apt task. Stopping PackageKit mid-refresh is safe.
 - name: Find installed services
   ansible.builtin.service_facts:
+  tags: [always]
 
 - name: Stop and mask background package managers
   ansible.builtin.systemd:
@@ -86,12 +87,18 @@
 # `failed to resolve "us-vendor..."` and the outbound call failed. StaleRetentionSec keeps expired
 # answers and serves them when the upstream lookup fails, so a known vendor address outlives an
 # outage. systemd >= 254 (Debian 13: 257). V-P13.
+# 2026-12-03 14:15 UTC: 10.0.0.2 stopped answering for over an hour, and stale answers weren't enough
+# (card payments to the payment gateway, DID-provider calls and Discord alerts all failed). So
+# resolved also has global servers (resolved_dns_servers): it asks them and the link's 10.0.0.2
+# together and takes the first good answer, so a dead 10.0.0.2 no longer stops any lookup.
+# Run just this part:  ansible-playbook site.yml --tags dns
 - name: Drop-in directory for systemd-resolved
   ansible.builtin.file:
     path: /etc/systemd/resolved.conf.d
     state: directory
     mode: "0755"
   when: "'systemd-resolved.service' in ansible_facts.services"
+  tags: [dns]
 
 - name: systemd-resolved serves stale answers when upstream DNS fails
   ansible.builtin.copy:
@@ -102,8 +109,12 @@
       [Resolve]
       Cache=yes
       StaleRetentionSec={{ resolved_stale_retention }}
+      {% if resolved_dns_servers %}
+      DNS={{ resolved_dns_servers | join(' ') }}
+      {% endif %}
   when: "'systemd-resolved.service' in ansible_facts.services"
   notify: Restart systemd-resolved
+  tags: [dns]
 
 - name: Config directory for pbx services
   ansible.builtin.file:
