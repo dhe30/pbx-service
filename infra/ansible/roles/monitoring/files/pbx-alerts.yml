@@ -396,18 +396,21 @@ groups:
           summary: "{{ $value }} new support ticket(s) in the last 15 minutes"
           description: Something is failing for customers. Read them on the provider ticket page (GET /operator/tickets) and check the other alerts.
 
-      # Fires while any ticket is open; its RESOLVED means every ticket was closed (customers close
-      # them when it works again). NewSupportTicket only announces new ones and is never resolved.
+      # Fires while a ticket opened in the last 48 h is open; its RESOLVED means each of those was
+      # closed (customers close them when it works again). Customers who left never close theirs:
+      # counting every open ticket (2026-12-03: 123 of 131 older than 2 days) kept this firing for
+      # good. The window is support_ticket_recent_hours in pbx-business-metrics; the total open
+      # count stays on the dashboard. NewSupportTicket only announces new ones and is never resolved.
       - alert: SupportTicketsOpen
-        expr: pbx_support_tickets_open > 0
+        expr: pbx_support_tickets_open_recent > 0
         for: 1m
         labels: { severity: warning }
         annotations:
-          summary: "{{ $value }} support ticket(s) open"
-          description: Read them on the provider ticket page (GET /operator/tickets). Resolved only when every ticket is closed.
+          summary: "{{ $value }} support ticket(s) from the last 48 h open"
+          description: Read them on the provider ticket page (GET /operator/tickets). Resolved when every ticket of the last 48 h is closed.
 
       - alert: SupportTicketsOpenLong
-        expr: time() - pbx_support_tickets_oldest_open_timestamp_seconds > 6 * 3600
+        expr: time() - pbx_support_tickets_oldest_open_recent_timestamp_seconds > 6 * 3600
         labels: { severity: warning }
         annotations:
           summary: "A support ticket has been open for {{ $value | humanizeDuration }}"

@@ -3,7 +3,9 @@
 # pbx-business-metrics.timer; writes {{ business_metrics_file }} for node_exporter's textfile collector.
 #
 #   Support tickets: GET /operator/tickets?status=open on any app node (provider token). Customers
-#   open tickets when something fails for them, usually well before they leave.
+#   open tickets when something fails for them, usually well before they leave. Customers who left
+#   never close theirs, so the alerts count only tickets opened in the last
+#   {{ support_ticket_recent_hours | default(48) }} h (*_recent); the totals stay for the dashboard.
 #   DID provider balance: GET <did_provider_url>/balance (DIDWW v3 clone, Api-Key). At $0 the
 #   provider stops delivering incoming calls.
 #
@@ -22,7 +24,7 @@ metric() { echo "# TYPE $1 gauge" >>"$out"; echo "$1${3:+$3} $2" >>"$out"; }
 # First app node that answers. Pages of 100 until nextCursor is null (stops at 50 pages).
 tickets_ok=0
 for ip in $APP_NODES; do
-  open=0; recent=0; oldest=""; cursor=""; pages=0; ok=1
+  open=0; recent=0; oldest=""; open_recent=0; oldest_recent=""; cursor=""; pages=0; ok=1
   while :; do
     url="http://$ip:{{ api_port | default(3000) }}/operator/tickets?status=open&limit=100${cursor:+&cursor=$cursor}"
     body=$(curl -fsS -m 10 -H "Authorization: Bearer $OPERATOR_TOKEN" "$url") || { ok=0; break; }
@@ -33,6 +35,12 @@ for ip in $APP_NODES; do
     recent=$((recent + r))
     o=$(printf '%s' "$body" | jq '[.items[].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601] | min // empty')
     [ -n "$o" ] && { [ -z "$oldest" ] || [ "$o" -lt "$oldest" ]; } && oldest=$o
+    # The same for tickets opened in the recent window only.
+    since=$((NOW - {{ support_ticket_recent_hours | default(48) }} * 3600))
+    r=$(printf '%s' "$body" | jq --argjson s "$since" '[.items[].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | select(. > $s)] | length')
+    open_recent=$((open_recent + r))
+    o=$(printf '%s' "$body" | jq --argjson s "$since" '[.items[].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | select(. > $s)] | min // empty')
+    [ -n "$o" ] && { [ -z "$oldest_recent" ] || [ "$o" -lt "$oldest_recent" ]; } && oldest_recent=$o
     cursor=$(printf '%s' "$body" | jq -r '.nextCursor // empty')
     pages=$((pages + 1))
     [ -z "$cursor" ] || [ "$pages" -ge 50 ] && break
@@ -44,6 +52,8 @@ if [ "$tickets_ok" = 1 ]; then
   metric pbx_support_tickets_open "$open"
   metric pbx_support_tickets_opened_last_15m "$recent"
   [ -n "$oldest" ] && metric pbx_support_tickets_oldest_open_timestamp_seconds "$oldest"
+  metric pbx_support_tickets_open_recent "$open_recent"
+  [ -n "$oldest_recent" ] && metric pbx_support_tickets_oldest_open_recent_timestamp_seconds "$oldest_recent"
 fi
 
 # ---- DID provider balance -------------------------------------------------------------------------
