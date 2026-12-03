@@ -307,6 +307,9 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
     reference: THE heap-corruption aborts of 11-16..12-01. Fixed by our source patch
     (asterisk_patches, telephony/asterisk/patches/0001) + the ARI app hanging the consult leg up
     only after transfer_progress. docs/incidents/2026-12-01-asterisk-heap-corruption.md.
+    Patch 0002 (2026-12-03): Asterisk set the REFER progress's ARI state only after telling the app,
+    so an immediate transfer_progress (blind transfer) could hit a NULL pointer (pbx-1 SIGSEGV
+    2026-12-02 18:31 UTC, a whole node's calls dropped).
   - ARI bridges are `mixing,proxy_media`: no native RTP bridge, so a phone's stream keeps one SSRC
     (a native bridge switches it to the far party's; SRTP phones then drop the audio). V-T16,
     docs/incidents/2026-11-15-tls-bad-codec.md.

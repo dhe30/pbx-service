@@ -1,0 +1,71 @@
+From: pbx-service team
+Subject: [PATCH] res_pjsip_refer: give the REFER progress its ARI state before the app can answer
+
+refer_incoming_ari_request() attached the progress frame hook and called ari_notify(), which
+publishes the ChannelTransfer event to the ARI app, and only then set progress->ari_state. An app
+that answers at once with POST /channels/{id}/transfer_progress runs refer_ari_progress_framehook()
+on an HTTP thread; when that won the race, it wrote last_response through a NULL ari_state
+(SIGSEGV at offset 0x88). Seen 2026-12-02 18:31:51 UTC on a blind transfer: one core dump, the
+whole node's calls dropped.
+
+Set progress->ari_state (own reference) before the frame hook is attached, clear it again on the
+two error paths (as before, a rejected REFER has no ARI state), and check it in the frame hook.
+
+Applies after 0001, on 22.11.0.
+---
+--- a/res/res_pjsip_refer.c
++++ b/res/res_pjsip_refer.c
+@@ -429,7 +429,9 @@
+ 		case AST_TRANSFER_INVALID:
+ 			break;
+ 		}
+-		progress->ari_state->last_response = *message;
++		if (progress->ari_state) {
++			progress->ari_state->last_response = *message;
++		}
+ 	}
+ 
+ 	/* If a notification is due to be sent push it to the taskpool */
+@@ -1662,6 +1664,14 @@
+ 	state->transferer = session;
+ 
+ 
++	/*
++	 * The progress holds the state BEFORE the frame hook is attached and the ARI app is told about
++	 * the REFER: the app may answer with POST /channels/{id}/transfer_progress right away, and that
++	 * runs refer_ari_progress_framehook() on an HTTP thread, which used to find ari_state still NULL
++	 * (SIGSEGV writing last_response) when it won the race against the assignment below ari_notify().
++	 */
++	progress->ari_state = ao2_bump(state);
++
+ 	/* We need to bump the reference count up on the progress structure since it is in the frame hook now */
+ 	ao2_ref(progress, +1);
+ 	ast_channel_lock(session->channel);
+@@ -1669,12 +1679,17 @@
+ 	ast_channel_unlock(session->channel);
+ 
+ 	if (progress->framehook < 0) {
++		ao2_cleanup(progress->ari_state);
++		progress->ari_state = NULL;
+ 		ao2_cleanup(progress);
+ 		SCOPE_EXIT_RTN_VALUE(500, "%s: done: %d\n", ast_channel_name(session->channel), 500);
+ 	}
+ 
+ 	if (ari_notify(state)) {
+ 		ast_channel_lock(session->channel);
++		/* As before: no ARI state for a REFER we reject (the final notify must not reach the app). */
++		ao2_cleanup(progress->ari_state);
++		progress->ari_state = NULL;
+ 		ast_framehook_detach(session->channel, progress->framehook);
+ 		progress->framehook = -1;
+ 		ao2_cleanup(progress);
+@@ -1682,9 +1697,6 @@
+ 		SCOPE_EXIT_RTN_VALUE(500, "%s: done: %d\n", ast_channel_name(session->channel), 500);
+ 	}
+ 
+-	/* Transfer ownership to the progress */
+-	progress->ari_state = state;
+-	state = NULL;
+ 	SCOPE_EXIT_RTN_VALUE(200, "%s: done: %d\n", ast_channel_name(session->channel), 200);
+ }
+ 
