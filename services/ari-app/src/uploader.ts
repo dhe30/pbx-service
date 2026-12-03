@@ -26,6 +26,12 @@ export interface SpoolMeta {
   mailboxId: string | null;
   /** Voicemail: who left it (voicemails.caller_number). */
   callerNumber?: string | null;
+  /**
+   * Call recording: how long the call had been answered when the recording started (IVR, ringing
+   * the extension). The mixed file starts with that much silence, so it is as long as the call and
+   * its audio sits at the call's own time offsets (conversation.ts startRecording).
+   */
+  leadMs?: number;
   createdAt: string;
   /** Set when ARI reported RecordingFinished. */
   ready: boolean;
@@ -109,11 +115,11 @@ export class Uploader {
     return parts.length ? { mtimeMs, size, parts } : null;
   }
 
-  /** Mix the per-party parts into `<name>.wav` (written aside, then renamed), then delete them. */
-  private async mixParts(name: string, parts: string[]): Promise<void> {
+  /** Mix the per-party parts into `<name>.wav` after `leadMs` of silence (written aside, then renamed), then delete them. */
+  private async mixParts(name: string, parts: string[], leadMs: number): Promise<void> {
     const inputs = await Promise.all(parts.map((p) => readFile(p)));
     const tmp = `${this.wavPath(name)}.tmp`;
-    await writeFile(tmp, await mixWavsAsync(inputs));
+    await writeFile(tmp, await mixWavsAsync(inputs, undefined, (leadMs * 8000) / 1000));
     await rename(tmp, this.wavPath(name));
     for (const p of parts) await unlink(p).catch(() => {});
   }
@@ -183,7 +189,7 @@ export class Uploader {
         return;
       }
       if (state === 'recording' || !audio) return; // still recording (or about to start)
-      if (audio.parts.length) await this.mixParts(name, audio.parts);
+      if (audio.parts.length) await this.mixParts(name, audio.parts, meta.leadMs ?? 0);
       const wav = await stat(this.wavPath(name));
 
       const durationMs = wavDurationMs(wav.size);
