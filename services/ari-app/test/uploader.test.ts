@@ -179,6 +179,36 @@ describe('Uploader limits how much it uploads at once', () => {
     expect(new Set(started).size).toBe(14);
   });
 
+  it('frozen DB saves free their slots; each file is retried only after its save ended', async () => {
+    slow = false;
+    let frozen = true;
+    const saves: string[] = [];
+    const stuck: ((err: Error) => void)[] = [];
+    up = new Uploader(dir, {
+      saveUploadedRecording: async (r) => {
+        saves.push(r.mediaId);
+        if (frozen) await new Promise<void>((_, reject) => stuck.push(reject));
+      },
+    }, { putFile: async () => {} }, pino({ level: 'silent' }), 30);
+
+    for (let i = 0; i < MAX_UPLOADS + 2; i++) await spoolReady(`r${i}`);
+    await up.sweep(); // ends although no save ever answered
+    expect(saves).toHaveLength(MAX_UPLOADS + 2);
+    await up.sweep(); // no second save while the first one is pending
+    expect(saves).toHaveLength(MAX_UPLOADS + 2);
+    expect(await readdir(dir)).toHaveLength(2 * (MAX_UPLOADS + 2)); // nothing deleted
+
+    frozen = false;
+    await spool('new'); // other recordings still get through
+    await up.finish('new');
+    await until(async () => !(await readdir(dir)).some((f) => f.startsWith('new')));
+
+    for (const reject of stuck.splice(0)) reject(new Error('connection closed'));
+    await new Promise((r) => setTimeout(r, 0));
+    await up.sweep();
+    expect(await empty()).toBe(true);
+  });
+
   it('failed uploads free their slots: the files stay and the next sweep uploads them', async () => {
     for (let i = 0; i < 2; i++) await spoolReady(`r${i}`);
     const sweep = up.sweep();

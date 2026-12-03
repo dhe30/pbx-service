@@ -54,6 +54,11 @@ const SWEEP_INTERVAL_MS = 60_000;
 export const MAX_UPLOADS = 4;
 /** Of those, how many a retry sweep may use; the rest stay free for calls that just ended. */
 export const SWEEP_UPLOADS = 2;
+/**
+ * Stop waiting for the DB save after this long and free the upload slot. Longer than the save's own
+ * statement_timeout (repo.ts): this is for a connection that never answers (DB proxy timeout: 1 h).
+ */
+const SAVE_TIMEOUT_MS = 30_000;
 
 type SpoolState = 'recording' | 'upload' | 'drop';
 
@@ -66,6 +71,19 @@ function spoolState(meta: SpoolMeta, wav: { mtimeMs: number } | null, now: numbe
   if (!wav) return meta.ready || now - Date.parse(meta.createdAt) > ORPHAN_MS ? 'drop' : 'recording';
   if (!meta.ready && now - wav.mtimeMs < STALE_MS) return 'recording';
   return 'upload';
+}
+
+/** Reject after `ms`; `p` itself keeps running. */
+async function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class Uploader {
@@ -81,6 +99,7 @@ export class Uploader {
     private readonly repo: Pick<Repo, 'saveUploadedRecording'>,
     private readonly store: Pick<ObjectStore, 'putFile'>,
     private readonly log: Logger,
+    private readonly saveTimeoutMs = SAVE_TIMEOUT_MS,
   ) {}
 
   /** Write the sidecar. Call BEFORE asking Asterisk to start recording `name`. */
@@ -209,6 +228,7 @@ export class Uploader {
     if (this.inFlight.has(name)) return;
     this.inFlight.add(name); // before waiting for a slot, so a sweep can't queue it a second time
     await this.takeSlot();
+    let pendingSave: Promise<void> | null = null;
     try {
       let meta: SpoolMeta;
       try {
@@ -236,7 +256,9 @@ export class Uploader {
 
       const objectKey = mediaObjectKey(meta.tenantId, meta.kind, meta.mediaId);
       await this.store.putFile(objectKey, this.wavPath(name));
-      await this.repo.saveUploadedRecording({ ...meta, objectKey, durationMs });
+      pendingSave = this.repo.saveUploadedRecording({ ...meta, objectKey, durationMs });
+      await withTimeout(pendingSave, this.saveTimeoutMs, 'saving the recording in the DB');
+      pendingSave = null;
       await unlink(this.wavPath(name));
       await unlink(this.metaPath(name));
       metrics.uploadsTotal.inc({ result: 'ok' });
@@ -246,7 +268,12 @@ export class Uploader {
       this.log.warn({ err, name }, 'upload failed; will retry on next sweep');
     } finally {
       this.freeSlot();
-      this.inFlight.delete(name);
+      // A save we stopped waiting for still holds a DB connection: retry this recording only once it
+      // has ended, or every sweep would tie up one more (the calls use the same pool). The retry
+      // repeats the save, which is idempotent.
+      const done = () => void this.inFlight.delete(name);
+      if (pendingSave) void pendingSave.then(done, done);
+      else done();
     }
   }
 
