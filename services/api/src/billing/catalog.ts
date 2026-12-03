@@ -54,6 +54,8 @@
 // prices unchanged.
 // REPRICED (2026-12-03, later): local and toll-free numbers $0.01 (both lists). Existing items keep
 // their price.
+// REPRICED (2026-12-03, later): 3,700 included US minutes (both lists). Existing accounts keep the
+// allowance they signed up with.
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
@@ -76,8 +78,8 @@ export interface ItemPrices {
   recordingCents: number;
 }
 
-export const STANDARD_PLAN: Plan = { name: 'Business', priceCents: 49, includedExtensions: 501, includedUsMinutes: 3501 };
-export const ALT_PLAN: Plan = { name: 'Business', priceCents: 48, includedExtensions: 502, includedUsMinutes: 3501 };
+export const STANDARD_PLAN: Plan = { name: 'Business', priceCents: 49, includedExtensions: 501, includedUsMinutes: 3700 };
+export const ALT_PLAN: Plan = { name: 'Business', priceCents: 48, includedExtensions: 502, includedUsMinutes: 3700 };
 
 export const STANDARD_PRICES: ItemPrices = {
   extensionCents: 8,
