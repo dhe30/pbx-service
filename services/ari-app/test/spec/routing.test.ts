@@ -64,6 +64,25 @@ describe('§3 Number routing: each number routes to an extension, ring group, IV
     await h.settle();
   });
 
+  // 2026-12-03, Zhang Animal Hospital: 102, 103 and 105 all list one mobile; it got 3 calls at once.
+  it('an external number listed by several members rings once', async () => {
+    const { h, a } = await acct();
+    await a.extension({ number: '101', externalNumbers: ['+16315555815'] });
+    await a.extension({ number: '102', externalNumbers: ['+16315555815', '+16315555816'] });
+    await a.extension({ number: '103', externalNumbers: ['+16315555815'] });
+    const g = await a.ringGroup('all', ['101', '102', '103'], 20, null);
+    const did = nextDid();
+    await a.number(did, { type: 'ring_group', id: g });
+    const caller = h.ari.carrierCall(did, '+16315550729');
+    await until(() => h.ari.originates.length === 5, 2000, '3 desk phones + 2 distinct numbers');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(h.ari.originates).toHaveLength(5);
+    expect(h.ari.legsTo('+16315555815')).toHaveLength(1);
+    expect(h.ari.legsTo('+16315555816')).toHaveLength(1);
+    h.ari.remoteHangup(caller);
+    await h.settle();
+  });
+
   it('a phase-1 number with only ivr_menu_id still routes to its menu', async () => {
     const { h, a } = await acct();
     const menu = await a.ivr({ options: {} });

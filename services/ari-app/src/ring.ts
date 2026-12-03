@@ -76,8 +76,24 @@ export function extensionTargets(ext: ExtensionCfg): RingTarget[] {
 }
 
 /**
- * Ring all `targets` at once; the first to answer wins and the others are hung up.
- * Throws HangupError if the caller hangs up while ringing.
+ * `targets` without repeats: each external number and each SIP user once (the first keeps its
+ * extension). Ring group members often list the same external number (Zhang Animal Hospital: 102,
+ * 103 and 105 all list one mobile); ringing it once per member sent that phone 2-3 calls at the same
+ * moment, and the course counted the call as "did not get the call" (17 calls on 2026-12-03).
+ */
+export function uniqueTargets(targets: RingTarget[]): RingTarget[] {
+  const seen = new Set<string>();
+  return targets.filter((tg) => {
+    const key = tg.kind === 'sip' ? `sip:${tg.sipUsername}` : `ext:${tg.number}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Ring all `targets` at once (each number once, uniqueTargets); the first to answer wins and the
+ * others are hung up. Throws HangupError if the caller hangs up while ringing.
  */
 export async function ringTargets(
   ctx: Ctx,
@@ -86,6 +102,7 @@ export async function ringTargets(
   timeoutSec: number,
   opts: RingOptions = {},
 ): Promise<RingResult> {
+  targets = uniqueTargets(targets);
   const t = s.tenant!;
   const trunks = ctx.cfg.TRUNKS;
   const legs = new Map<string, Leg>();
