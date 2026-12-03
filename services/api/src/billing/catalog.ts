@@ -49,6 +49,9 @@
 // REPRICED (2026-12-01, migration 20261201010000_call_pricing_2026_12_01.sql, set live first by
 // UPDATE): per-minute US $0.0065, incoming toll-free $0.0205, international x1.04, one list around
 // the clock (alt_enabled = false). Plan and item prices unchanged.
+// REPRICED (2026-12-03, migration 20261203160000_call_pricing_2026_12_03.sql, set live first by
+// UPDATE): per-minute US $0.0067, incoming toll-free $0.023, international x1.10. Plan and item
+// prices unchanged.
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
