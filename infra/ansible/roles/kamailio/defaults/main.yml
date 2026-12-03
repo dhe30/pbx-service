@@ -4,9 +4,13 @@
 # Was 24 h until 2026-11-22: at ~0.9 GB/h of REGISTER-heavy traffic edge-2 held 18 GB and hit
 # the 70 % disk alert.
 kamailio_sipdump_dir: /var/log/pbx/sipdump
-kamailio_sipdump_keep_hours: 12
+# 24 h since 2026-12-03: with 12 h, the afternoon's calls were gone by the next morning, when
+# customer tickets about them are traced (closed hours are zstd-compressed, ~0.5 GB/h on edge-1).
+# Not above 24: kamailio.cfg's fage backstop deletes older files, and changing it restarts Kamailio.
+kamailio_sipdump_keep_hours: 24
 # Size cap for the folder (GB); the prune timer deletes the oldest hours above it, so a traffic
-# spike can't fill the 32 GB root disk before the hours run out.
+# spike can't fill the 32 GB root disk before the hours run out. edge-1 (64 GB disk) sets 26 in the
+# inventory: its open and last hours are ~7 GB each uncompressed, so 10 GB can't hold 24 h there.
 kamailio_sipdump_max_gb: 10
 
 # Open files for every Kamailio process (systemd LimitNOFILE + prlimit on the running ones). The
