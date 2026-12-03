@@ -52,6 +52,8 @@
 // REPRICED (2026-12-03, migration 20261203160000_call_pricing_2026_12_03.sql, set live first by
 // UPDATE): per-minute US $0.0067, incoming toll-free $0.023, international x1.10. Plan and item
 // prices unchanged.
+// REPRICED (2026-12-03, later): local and toll-free numbers $0.01 (both lists). Existing items keep
+// their price.
 export interface Plan {
   name: string;
   /** Plan price per period. Ceiling: $11.50 per included extension. */
@@ -79,15 +81,15 @@ export const ALT_PLAN: Plan = { name: 'Business', priceCents: 48, includedExtens
 
 export const STANDARD_PRICES: ItemPrices = {
   extensionCents: 8,
-  localNumberCents: 49,
-  tollFreeNumberCents: 49,
+  localNumberCents: 1,
+  tollFreeNumberCents: 1,
   intlCallingCents: 0,
   recordingCents: 0,
 };
 export const ALT_PRICES: ItemPrices = {
   extensionCents: 1,
-  localNumberCents: 49,
-  tollFreeNumberCents: 49,
+  localNumberCents: 1,
+  tollFreeNumberCents: 1,
   intlCallingCents: 0,
   recordingCents: 0,
 };
