@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { metrics } from '../src/metrics.js';
-import { Uploader, type SpoolMeta } from '../src/uploader.js';
+import { MAX_UPLOADS, SWEEP_UPLOADS, Uploader, type SpoolMeta } from '../src/uploader.js';
 import { MIX_SLICE_SAMPLES, mixWavs, mixWavsAsync, wavData, wavHeader } from '../src/wav.js';
 import { readFile } from 'node:fs/promises';
 
@@ -89,6 +89,105 @@ describe('Uploader spool gauges', () => {
     await up.sweep();
     expect(await gauge(metrics.uploadBacklog)).toBe(0);
     expect(await gauge(metrics.uploadOldestWaiting)).toBe(0);
+  });
+});
+
+// 2026-12-03: a sweep started every minute beside the ones still running, so slow storage got one
+// more simultaneous upload each minute; uploads of calls that just ended had no limit at all.
+describe('Uploader limits how much it uploads at once', () => {
+  let dir: string;
+  let up: Uploader;
+  let active: number;
+  let max: number;
+  let started: string[];
+  let blocked: { ok: () => void; fail: () => void }[];
+  let slow: boolean;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'spool-'));
+    active = max = 0;
+    started = [];
+    blocked = [];
+    slow = true;
+    up = new Uploader(dir, { saveUploadedRecording: async () => {} }, {
+      putFile: async (key: string) => {
+        started.push(key);
+        max = Math.max(max, ++active);
+        try {
+          if (slow) await new Promise<void>((ok, no) => blocked.push({ ok, fail: () => no(new Error('503')) }));
+        } finally {
+          active--;
+        }
+      },
+    }, pino({ level: 'silent' }));
+  });
+  afterEach(async () => {
+    release('ok');
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function release(how: 'ok' | 'fail'): void {
+    slow = false;
+    for (const b of blocked.splice(0)) b[how]();
+  }
+
+  async function spool(name: string): Promise<void> {
+    await up.begin(name, { kind: 'recording', mediaId: name, tenantId: 't', callId: null, mailboxId: null });
+    await writeFile(join(dir, `${name}.wav`), Buffer.alloc(44 + 16000));
+  }
+  async function spoolReady(name: string): Promise<void> {
+    await spool(name);
+    const path = join(dir, `${name}.meta.json`);
+    await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), ready: true }));
+  }
+  async function until(cond: () => boolean | Promise<boolean>): Promise<void> {
+    for (let i = 0; i < 200 && !(await cond()); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await cond()).toBe(true);
+  }
+  const empty = async () => (await readdir(dir)).length === 0;
+
+  it('a sweep that is still running is not joined by another, but the gauges stay fresh', async () => {
+    for (let i = 0; i < 6; i++) await spoolReady(`r${i}`);
+    const first = up.sweep();
+    await until(() => active === SWEEP_UPLOADS);
+    await spoolReady('later');
+    for (let i = 0; i < 5; i++) await up.sweep(); // returns at once
+    expect(max).toBe(SWEEP_UPLOADS);
+    expect(await gauge(metrics.uploadBacklog)).toBe(7);
+    release('ok');
+    await first;
+    await up.sweep(); // the next one picks up what came later
+    expect(await empty()).toBe(true);
+  });
+
+  it('calls that end together share the limit with the sweep, and every file is uploaded once', async () => {
+    for (let i = 0; i < 4; i++) await spoolReady(`old${i}`);
+    const sweep = up.sweep();
+    await until(() => active === SWEEP_UPLOADS);
+    for (let i = 0; i < 10; i++) {
+      await spool(`new${i}`);
+      await up.finish(`new${i}`);
+    }
+    await until(() => active === MAX_UPLOADS);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(max).toBe(MAX_UPLOADS);
+    release('ok');
+    await sweep;
+    await until(empty);
+    expect(max).toBeLessThanOrEqual(MAX_UPLOADS);
+    expect(started).toHaveLength(14);
+    expect(new Set(started).size).toBe(14);
+  });
+
+  it('failed uploads free their slots: the files stay and the next sweep uploads them', async () => {
+    for (let i = 0; i < 2; i++) await spoolReady(`r${i}`);
+    const sweep = up.sweep();
+    await until(() => active === 2);
+    release('fail');
+    await sweep;
+    expect(await readdir(dir)).toHaveLength(4);
+    await up.sweep();
+    expect(await empty()).toBe(true);
   });
 });
 

@@ -47,6 +47,13 @@ export const PART_SLOTS = ['a', 'b'] as const;
 /** Voicemails shorter than this are hang-ups at the beep; drop them. */
 const MIN_VOICEMAIL_MS = 1000;
 const SWEEP_INTERVAL_MS = 60_000;
+/**
+ * Recordings this node mixes + uploads at once, counting both calls that just ended and retries.
+ * More wait their turn (first come, first served), so slow storage isn't given more work at once.
+ */
+export const MAX_UPLOADS = 4;
+/** Of those, how many a retry sweep may use; the rest stay free for calls that just ended. */
+export const SWEEP_UPLOADS = 2;
 
 type SpoolState = 'recording' | 'upload' | 'drop';
 
@@ -64,6 +71,10 @@ function spoolState(meta: SpoolMeta, wav: { mtimeMs: number } | null, now: numbe
 export class Uploader {
   private readonly inFlight = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
+  private sweeping = false;
+  private active = 0;
+  /** Uploads waiting for one of the MAX_UPLOADS slots, oldest first. */
+  private readonly waiting: (() => void)[] = [];
 
   constructor(
     private readonly spoolDir: string,
@@ -141,8 +152,31 @@ export class Uploader {
       this.log.error({ err, dir: this.spoolDir }, 'cannot read spool dir');
       return;
     }
-    await this.updateGauges(names);
-    for (const name of names) await this.process(name);
+    await this.updateGauges(names); // every time, or the alert would go blind during a long sweep
+    // One sweep at a time. Until 2026-12-03 each minute started another one beside those still
+    // running, so slow storage got one more simultaneous upload every minute.
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      const queue = names.values(); // shared: each worker takes the next name
+      const worker = async () => {
+        for (const name of queue) await this.process(name);
+      };
+      await Promise.all(Array.from({ length: SWEEP_UPLOADS }, worker));
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  private async takeSlot(): Promise<void> {
+    if (this.active < MAX_UPLOADS) this.active++;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve)); // gets a finished upload's slot
+  }
+
+  private freeSlot(): void {
+    const next = this.waiting.shift();
+    if (next) next(); // hand the slot over: `active` stays the same
+    else this.active--;
   }
 
   /**
@@ -173,7 +207,8 @@ export class Uploader {
 
   private async process(name: string): Promise<void> {
     if (this.inFlight.has(name)) return;
-    this.inFlight.add(name);
+    this.inFlight.add(name); // before waiting for a slot, so a sweep can't queue it a second time
+    await this.takeSlot();
     try {
       let meta: SpoolMeta;
       try {
@@ -210,6 +245,7 @@ export class Uploader {
       metrics.uploadsTotal.inc({ result: 'error' });
       this.log.warn({ err, name }, 'upload failed; will retry on next sweep');
     } finally {
+      this.freeSlot();
       this.inFlight.delete(name);
     }
   }
