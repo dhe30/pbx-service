@@ -6,7 +6,11 @@
 --   psql -X -At -v from='2026-11-26 00:00+00' -v to='2026-11-26 06:00+00' -f snapshot.sql
 \set ON_ERROR_STOP on
 BEGIN TRANSACTION READ ONLY;
-SET LOCAL statement_timeout = '5s';
+-- JIT off: cdrs row estimates are ~45x too high, so Postgres JIT-compiled this query for 4.6 of
+-- its 5 s (2026-12-03; the query itself ran in 0.4-1.3 s per hour), and the collector's runs failed
+-- on that timeout. 15 s leaves room for a busy hour read from disk.
+SET LOCAL jit = off;
+SET LOCAL statement_timeout = '15s';
 SET LOCAL TIME ZONE 'UTC';
 
 WITH
