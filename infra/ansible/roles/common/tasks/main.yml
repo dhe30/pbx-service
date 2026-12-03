@@ -8,6 +8,7 @@
 # stop and mask them before any apt task. Stopping PackageKit mid-refresh is safe.
 - name: Find installed services
   ansible.builtin.service_facts:
+  tags: [always]
 
 - name: Stop and mask background package managers
   ansible.builtin.systemd:
@@ -90,12 +91,14 @@
 # (card payments to the payment gateway, DID-provider calls and Discord alerts all failed). So
 # resolved also has global servers (resolved_dns_servers): it asks them and the link's 10.0.0.2
 # together and takes the first good answer, so a dead 10.0.0.2 no longer stops any lookup.
+# Run just this part:  ansible-playbook site.yml --tags dns
 - name: Drop-in directory for systemd-resolved
   ansible.builtin.file:
     path: /etc/systemd/resolved.conf.d
     state: directory
     mode: "0755"
   when: "'systemd-resolved.service' in ansible_facts.services"
+  tags: [dns]
 
 - name: systemd-resolved serves stale answers when upstream DNS fails
   ansible.builtin.copy:
@@ -111,6 +114,7 @@
       {% endif %}
   when: "'systemd-resolved.service' in ansible_facts.services"
   notify: Restart systemd-resolved
+  tags: [dns]
 
 - name: Config directory for pbx services
   ansible.builtin.file:
