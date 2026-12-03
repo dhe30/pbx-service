@@ -541,7 +541,13 @@ export class Conversation {
     if (!s.tenant) return;
     const mediaId = randomUUID();
     const name = `rec-${mediaId}`;
-    await ctx.uploader.begin(name, { kind: 'recording', mediaId, tenantId: s.tenant.id, callId: s.callId, mailboxId: null });
+    // The recording starts at the bridge, but the call was answered when we answered it (IVR,
+    // ringing the extension: often 10-20 s earlier). Customers compare a recording with the call it
+    // belongs to by its length and timing, so the file gets that time as leading silence and lasts
+    // as long as the call. A call already blind-transferred keeps starting at its new bridge.
+    const answeredAt = s.transferLeg ? null : s.main?.answeredAt;
+    const leadMs = answeredAt ? Math.max(0, Date.now() - answeredAt.getTime()) : 0;
+    await ctx.uploader.begin(name, { kind: 'recording', mediaId, tenantId: s.tenant.id, callId: s.callId, mailboxId: null, leadMs });
     const rec: Recording = { name, parts: [] };
     for (let i = 0; i < this.parties.length && i < PART_SLOTS.length; i++) {
       const part = await this.startPart(name, PART_SLOTS[i]!, this.parties[i]!, false);

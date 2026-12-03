@@ -57,12 +57,15 @@ interface Mix {
   samples: number;
 }
 
-function startMix(inputs: Buffer[]): Mix {
+/** `leadSamples` of silence go before the mixed parts (Buffer.alloc zero-fills them). */
+function startMix(inputs: Buffer[], leadSamples = 0): Mix {
   const data = inputs.map((b) => samplesOf(wavData(b)));
   const samples = Math.max(0, ...data.map((d) => d.length));
-  const out = Buffer.alloc(wavHeader(0).length + samples * 2);
-  wavHeader(samples * 2).copy(out, 0);
-  return { data, out, view: samplesOf(out.subarray(wavHeader(0).length)), samples };
+  const lead = Math.max(0, Math.round(leadSamples));
+  const header = wavHeader(0).length;
+  const out = Buffer.alloc(header + (lead + samples) * 2);
+  wavHeader((lead + samples) * 2).copy(out, 0);
+  return { data, out, view: samplesOf(out.subarray(header + lead * 2)), samples };
 }
 
 function mixSlice(m: Mix, from: number, to: number): void {
@@ -76,9 +79,10 @@ function mixSlice(m: Mix, from: number, to: number): void {
 /**
  * Mix 8 kHz 16-bit mono WAVs (one per party of a call) into one: samples added, clipped to 16 bits,
  * as long as the longest input. Both parties' recordings start together, so they line up.
+ * `leadSamples` of silence first (the call's time before the recording started; uploader.ts).
  */
-export function mixWavs(inputs: Buffer[]): Buffer {
-  const m = startMix(inputs);
+export function mixWavs(inputs: Buffer[], leadSamples = 0): Buffer {
+  const m = startMix(inputs, leadSamples);
   mixSlice(m, 0, m.samples);
   return m.out;
 }
@@ -89,8 +93,12 @@ export function mixWavs(inputs: Buffer[]): Buffer {
  * samples per party) stalled the event loop for up to 1.3 s (2026-11-27), delaying every call on
  * the node (transfers, ring timers, prompts).
  */
-export async function mixWavsAsync(inputs: Buffer[], yieldNow: () => Promise<void> = nextTick): Promise<Buffer> {
-  const m = startMix(inputs);
+export async function mixWavsAsync(
+  inputs: Buffer[],
+  yieldNow: () => Promise<void> = nextTick,
+  leadSamples = 0,
+): Promise<Buffer> {
+  const m = startMix(inputs, leadSamples);
   for (let from = 0; from < m.samples; from += MIX_SLICE_SAMPLES) {
     mixSlice(m, from, Math.min(m.samples, from + MIX_SLICE_SAMPLES));
     await yieldNow();

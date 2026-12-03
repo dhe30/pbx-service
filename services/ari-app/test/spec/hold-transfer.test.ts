@@ -180,6 +180,32 @@ describe('§3 Call recording (add-on) without a mixing bridge', () => {
     expect(h.ctx.bus.size).toBe(0);
   });
 
+  // 2026-12-03: the recording started at the bridge, 10-20 s after we answered (IVR + ringing), so it
+  // was that much shorter than the call it belongs to.
+  it('starts as the call is answered: the time from our answer to the bridge is its lead-in', async () => {
+    const h = makeHarness(db.sql);
+    const a = await new Account(db.sql).create({ recordCalls: true });
+    await a.extension({ number: '103' });
+    const menu = await a.ivr({ options: { '3': { type: 'extension', id: a.ext['103']!.id } } });
+    const did = nextDid();
+    await a.number(did, { type: 'ivr_menu', id: menu });
+    h.ari.sip.set(a.ext['103']!.sip, { answerAfterMs: 120 }); // < 20 s ring at TIME_SCALE 0.01
+    const caller = h.ari.carrierCall(did, '+16315550156');
+    await until(() => h.ari.channels.get(caller)?.answered, 2000, 'IVR answered');
+    h.ari.dtmf(caller, '3');
+    await until(() => h.ari.peerOf(caller), 3000, '103 connected');
+    const rec = await until(() => h.uploads.begun.find((u) => u.kind === 'recording'), 2000, 'recording');
+    expect(rec.leadMs).toBeGreaterThanOrEqual(100);
+    expect(rec.leadMs).toBeLessThan(3000);
+    h.ari.remoteHangup(caller);
+    await h.settle();
+
+    // Straight to the extension: we answer at the bridge, so (almost) no lead-in.
+    const { h: h2 } = await connectedCall({ recordCalls: true });
+    const rec2 = await until(() => h2.uploads.begun.find((u) => u.kind === 'recording'), 2000, 'recording 2');
+    expect(rec2.leadMs).toBeLessThan(50);
+  });
+
   it('a snoop that never enters Stasis: the call goes on unrecorded, nothing left behind', async () => {
     const h0 = makeHarness(db.sql);
     h0.ari.snoop = async () => {

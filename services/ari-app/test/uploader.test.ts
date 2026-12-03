@@ -127,6 +127,39 @@ describe('Call recording parts (one file per party)', () => {
     expect(wavData(await mixWavsAsync([odd, tone(1, 10)])).readInt16LE(18)).toBe(501);
   });
 
+  // 2026-12-03: recordings started at the bridge, so after an IVR + ringing they were 10-20 s shorter
+  // than their calls. The time before the bridge now comes first, as silence.
+  it('leadMs of silence go before the mixed parts', async () => {
+    const out = mixWavs([tone(100, 10), tone(200, 6)], 4);
+    const d = wavData(out);
+    expect(d.length).toBe(2 * 14);
+    expect(out.readUInt32LE(40)).toBe(2 * 14);
+    for (let i = 0; i < 4; i++) expect(d.readInt16LE(2 * i)).toBe(0);
+    expect(d.readInt16LE(2 * 4)).toBe(300);
+    expect(d.readInt16LE(2 * 13)).toBe(100);
+    expect((await mixWavsAsync([tone(100, 10), tone(200, 6)], undefined, 4)).equals(out)).toBe(true);
+
+    const dir = await mkdtemp(join(tmpdir(), 'spool-'));
+    try {
+      const puts: Buffer[] = [];
+      const up = new Uploader(dir, { saveUploadedRecording: async () => {} },
+        { putFile: async (_key: string, path: string) => { puts.push(await readFile(path)); } },
+        pino({ level: 'silent' }));
+      await up.begin('rec-l', { kind: 'recording', mediaId: '00000000-0000-4000-8000-000000000008',
+        tenantId: '00000000-0000-4000-8000-000000000001', callId: null, mailboxId: null, leadMs: 500 });
+      await writeFile(join(dir, 'rec-l-a.wav'), tone(100, 8000));
+      await writeFile(join(dir, 'rec-l-b.wav'), tone(200, 8000));
+      await up.finish('rec-l');
+      for (let i = 0; i < 50 && puts.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+      const pd = wavData(puts[0]!);
+      expect(pd.length).toBe(2 * (4000 + 8000));
+      expect(pd.readInt16LE(2 * 3999)).toBe(0);
+      expect(pd.readInt16LE(2 * 4000)).toBe(300);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a finished recording with parts is mixed into <name>.wav, uploaded, and every file removed', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'spool-'));
     try {
