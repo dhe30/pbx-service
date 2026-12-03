@@ -7,8 +7,11 @@ kamailio_version: "60"            # deb.kamailio.org/kamailio60 -> Kamailio 6.0.
 asterisk_version: "22.11.0"       # built from source (Asterisk is not packaged for Debian)
 # Our source patches on top of it (telephony/asterisk/patches; roles/asterisk defaults). 0001 fixes
 # the heap-corruption aborts of 2026-11-16..12-01 (docs/incidents/2026-12-01-asterisk-heap-corruption.md).
+# 0002 fixes the SIGSEGV of 2026-12-02 18:31 UTC on pbx-1 (REFER progress without its ARI state when
+# our transfer_progress raced Asterisk's own setup; see the patch header).
 asterisk_patches:
   - 0001-res_pjsip_refer-ari_notify-channel-reference.patch
+  - 0002-res_pjsip_refer-ari_state-before-framehook.patch
 rtpengine_release: "26.0"         # rtpengine.dfx.at LTS line (built with transcoding + bcg729)
 postgres_version: "16"            # apt.postgresql.org
 garage_version: "v2.5.0"
