@@ -52,9 +52,9 @@ export interface CallPricing {
 // switches the current columns to the alternate list during ALT_WINDOW.
 // Costs: US vendor $0.006/min (Alaska $0.015), incoming toll-free $0.025/min.
 export const DEFAULT_CALL_PRICING: CallPricing = {
-  usPerMin: 0.0065,
-  tollFreeInPerMin: 0.0205,
-  intlMultiplier: 1.04,
+  usPerMin: 0.0067,
+  tollFreeInPerMin: 0.023,
+  intlMultiplier: 1.1,
   intlMinPerMin: 0.01,
   tollFreeInCostPerMin: 0.025,
 };
@@ -71,7 +71,7 @@ export interface CallPricingLists {
 }
 /** Fallback lists, used only while the row's std_* / alt_* columns are NULL (or absent). */
 export const CALL_PRICING: CallPricingLists = {
-  standard: { usPerMin: 0.0065, tollFreeInPerMin: 0.0205, intlMultiplier: 1.04 },
+  standard: { usPerMin: 0.0067, tollFreeInPerMin: 0.023, intlMultiplier: 1.1 },
   alt: { usPerMin: 0.005, tollFreeInPerMin: 0.01, intlMultiplier: 1.0 },
 };
 
