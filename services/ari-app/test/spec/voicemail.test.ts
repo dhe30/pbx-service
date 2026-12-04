@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { Account, makeHarness, nextDid, sleep, startDb, until, type Db, type Harness } from '../harness/env.js';
 
 // Course spec §3 "Voicemail": "Callers hear the greeting and leave a message. Play and delete
@@ -235,6 +236,28 @@ describe('§3 *98: Cisco Unity standard conversation', () => {
     h.ari.dtmf(ch, '3');
     await until(async () => (await heard(m1)) === 'deleted', 2000, 'm1 deleted');
     expect(await heard(late)).toBe(false); // untouched, still new
+    h.ari.remoteHangup(ch);
+    await h.settle();
+  });
+
+  // 2026-12-03 Oakwood ext 101: with slow storage a message was saved in the DB minutes after it was
+  // left. Its created_at was the save time, so a *98 call started in between did not offer it.
+  it('a message left BEFORE the *98 call but saved during it (slow storage) is offered: 3 deletes it', async () => {
+    const { h, a, mb, call } = await mailbox();
+    h.ari.playMs = 40;
+    const ch = call();
+    await heardPrompt(h, ch, 'sound:vm-onefor');
+    const mediaId = randomUUID();
+    await h.ctx.repo.saveUploadedRecording({
+      mediaId, tenantId: a.id, kind: 'voicemail', objectKey: `vm/${mediaId}.wav`, durationMs: 3000,
+      callId: null, mailboxId: mb, callerNumber: '+16315550100',
+      createdAt: new Date(Date.now() - 20_000).toISOString(), // recorded 20 s ago: newest of the mailbox
+    });
+    h.ari.dtmf(ch, '1');
+    await until(() => msgPlays(h, ch).length === 1);
+    expect(msgPlays(h, ch)[0]).toBe(`sound:/cache/${mediaId}`);
+    h.ari.dtmf(ch, '3');
+    await until(async () => (await db.sql`select 1 from voicemails where media_id = ${mediaId}`).length === 0, 2000, 'late-saved message deleted');
     h.ari.remoteHangup(ch);
     await h.settle();
   });

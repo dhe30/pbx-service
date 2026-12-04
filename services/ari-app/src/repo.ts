@@ -346,7 +346,15 @@ export class Repo {
     callId: string | null;
     mailboxId: string | null;
     callerNumber?: string | null;
+    /**
+     * When the recording started (the spool sidecar's createdAt). A voicemail keeps it as its
+     * created_at, so a message saved late (slow object store) still counts as left at its own time:
+     * *98 only offers messages created before its call started, and with the save time a message
+     * left before a *98 call but saved after it was missing from that call (2026-12-03, Oakwood 101).
+     */
+    createdAt?: string;
   }): Promise<void> {
+    const leftAt = r.createdAt ? new Date(r.createdAt) : new Date();
     await withRetry(() =>
       this.sql.begin(async (tx) => {
         // A blocked insert gives its connection back; the uploader tries again (uploader.ts).
@@ -357,8 +365,8 @@ export class Repo {
           on conflict (id) do nothing`;
         if (r.kind === 'voicemail' && r.mailboxId) {
           await tx`
-            insert into voicemails (tenant_id, mailbox_id, call_id, media_id, caller_number)
-            values (${r.tenantId}, ${r.mailboxId}, ${r.callId}, ${r.mediaId}, ${r.callerNumber ?? null})
+            insert into voicemails (tenant_id, mailbox_id, call_id, media_id, caller_number, created_at)
+            values (${r.tenantId}, ${r.mailboxId}, ${r.callId}, ${r.mediaId}, ${r.callerNumber ?? null}, ${leftAt})
             on conflict (media_id) do nothing`;
         }
       }),
