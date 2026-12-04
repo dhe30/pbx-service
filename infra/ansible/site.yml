@@ -53,7 +53,11 @@
 
 - hosts: pbx
   become: true
-  serial: 1
+  # One node at a time by default; -e pbx_batch=N drains N at once (at most half the pbx nodes,
+  # checked in pbx-rollout.yml together with the room left on the others). Any failure stops the
+  # batches after it.
+  serial: "{{ pbx_batch | default(1) | int }}"
+  max_fail_percentage: 0
   # Restarts that would drop calls are deferred to pbx-rollout.yml, which drains the node first
   # (and skips the drain when only reloadable configs changed). README 2.4.
   vars:

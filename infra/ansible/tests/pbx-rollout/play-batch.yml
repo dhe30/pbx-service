@@ -1,0 +1,14 @@
+# Like play.yml, with the batching of site.yml's pbx play (serial: pbx_batch, max_fail_percentage 0).
+- hosts: pbx
+  gather_facts: false
+  serial: "{{ pbx_batch | default(1) | int }}"
+  max_fail_percentage: 0
+  environment:
+    PATH: "{{ playbook_dir }}/bin:{{ ansible_env_path | default('/usr/local/bin:/usr/bin:/bin') }}"
+    ROLLOUT_LOG: "{{ playbook_dir }}/rollout.log"
+    CALLS_FILE: "{{ playbook_dir }}/calls"
+    DS_LIST_FILE: "{{ playbook_dir }}/ds.list"
+  vars:
+    pbx_restart_marker: "{{ playbook_dir }}/marker-{{ inventory_hostname }}"
+  tasks:
+    - ansible.builtin.include_tasks: "{{ rollout }}"
