@@ -84,7 +84,13 @@ listen s3
     option httpchk
     http-check send meth GET uri /
     http-check expect rstatus ^[234]
+{% if dbproxy_s3_maxconn | int > 0 %}
+    # At most {{ dbproxy_s3_maxconn }} connections per Garage node from this host; the rest wait here.
+    timeout queue {{ dbproxy_s3_queue_timeout }}
+    default-server inter 2s fall 2 rise 2 maxconn {{ dbproxy_s3_maxconn }}
+{% else %}
     default-server inter 2s fall 2 rise 2
+{% endif %}
 {% for h in groups['db'] %}
     server {{ h }} {{ hostvars[h].private_ip }}:{{ s3_port }} check
 {% endfor %}

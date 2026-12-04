@@ -8,6 +8,12 @@
 dbproxy_rw_port: 5432
 dbproxy_ro_port: 5433
 dbproxy_s3_port: 3900
+# Connections per Garage node through this proxy; 0 = no limit. Requests above it wait in HAProxy's
+# queue (dbproxy_s3_queue_timeout, then 503) instead of piling onto a slow Garage. The pbx group sets
+# it (inventory): there a slow Garage turned the uploaders' retries into 100+ connections per node
+# (2026-12-03). App nodes keep 0: they stream recordings to graders and must not queue behind uploads.
+dbproxy_s3_maxconn: 0
+dbproxy_s3_queue_timeout: 30s
 # HAProxy stats + Prometheus /metrics for this proxy (loopback only).
 dbproxy_stats_port: 8405
 # Metrics gateway on the PRIVATE IP, for Prometheus on mon-1 (roles/monitoring): serves only

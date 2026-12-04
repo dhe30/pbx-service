@@ -418,10 +418,10 @@ business hours, blocklist, CDR search, voicemail state, pricing/rates, account s
   every member (a db-1 disk stall on the etcd leader caused a 70 s shutdown at 18:04 UTC before it).
   It lives in etcd: change it with `patronictl edit-config`; the role only sets it at bootstrap.
 - Object store: S3-compatible, self-hosted on db-1..3 with replication factor 3. Since 2026-11-23
-  new blocks go to a 250 GB Volume per db node (/var/lib/garage/data2, garage_volume_data_dir);
+  new blocks go to a Volume per db node (3000 GiB since 2026-12-04; Garage memory caps per host in the inventory) (/var/lib/garage/data2, garage_volume_data_dir);
   the root-disk dir is read_only (docs/incidents/2026-11-23-db-disks-full.md)
   (candidates: Garage or SeaweedFS — evaluate; code only uses the S3 API). [VERIFY]
-  Since 2026-11-23 new blocks go to a 250 GB Volume per db node (/var/lib/garage/data2,
+  Since 2026-11-23 new blocks go to a Volume per db node (3000 GiB since 2026-12-04; Garage memory caps per host in the inventory) (/var/lib/garage/data2,
   garage_volume_data_dir); the root-disk dir is read_only (docs/incidents/2026-11-23-db-disks-full.md).
 - Backups: nightly base backup + WAL archiving (pgBackRest or wal-g) to storage NOT on the db
   nodes (e.g., mon-1 volume). Restore must be tested.
