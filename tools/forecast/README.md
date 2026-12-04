@@ -6,7 +6,7 @@ cash margin. **It only suggests.** Price changes still go through a branch, a PR
 
 | File | What it does |
 |---|---|
-| `snapshot.sql` | One hour of business data (signups, calls by type with cost and charge, payments, numbers) plus the state of the accounts. Read-only transaction, JIT off, 15 s statement timeout. |
+| `snapshot.sql` | One hour of business data (signups, calls by type with cost and charge, payments, numbers) plus the state of the accounts. Read-only transaction, JIT off, 45 s statement timeout. |
 | `db-query.sh` | Installed on the db nodes as the forced SSH command of the tool's key: runs `snapshot.sql` for a window of 1-6 h, **refuses the Patroni primary**, accepts nothing else. |
 | `collect.py` | On mon-1: fetches every whole hour since the last stored one (one hour per query, 2 s apart) and appends it to `snapshots.jsonl`. Each call record is read once. |
 | `model.py` | The forecast, hour by hour: active extensions by customer size (new accounts, upgrades, churn), usage per active extension with a fading growth trend, prepaid cash flows (refills, first top-ups, renewals at the current list, numbers, VMs, card fees), signups from a share model fitted to the dashboard and calibrated to our share, two price lists (night window), the price search, ranges and a backtest. Unit tests: `test_model.py`. |
