@@ -85,9 +85,13 @@ hold_max_sec: 1800
 # asterisk_maxcalls still wins). It is admission control: above it a node answers 503 and Kamailio
 # tries the next one, which keeps overload off the media nodes. At the 2026-11-24 05:46 peak
 # pbx-1..3 (8 vCPU) sat at 640 with 61-67 % CPU (~10 % base + ~0.09 % per call: 100 -> ~80 %), while
-# media-1..3 (4 vCPU) ran 92-99 %. Raise to 100 only when every media node is 8 vCPU. Applying a new
-# value needs a drain + restart per node: pbx-resize.yml -e maxcalls_apply=true (README §2.4).
-asterisk_calls_per_vcpu: 80
+# media-1..3 (4 vCPU) ran 92-99 %. Applying a new value needs a drain + restart per node:
+# pbx-resize.yml -e maxcalls_apply=true (README §2.4); the pbx rollout does it when it restarts anyway.
+# 80 -> 60 (2026-12-04): on 2026-12-03 the busiest nodes sat at 600-640 calls (84-92 % CPU, 800-1,100
+# runnable threads on 8 vCPU). pbx-10 answered re-INVITEs after 6-7 s and froze twice for ~20 s
+# (ARI event queue over 500), and 355 calls an hour were dropped. At 480 a node runs ~70-75 %; the
+# accounts hashed to it spill (503 -> next node) onto the nodes with room (pbx-3/-12/-13 had ~100).
+asterisk_calls_per_vcpu: 60
 
 # PJSIP trunk names toward the edges, in preference order: edge-a -> groups['edge'][0], ...
 edge_trunk_names: "{{ ['edge-a', 'edge-b', 'edge-c', 'edge-d'][:groups['edge'] | length] }}"

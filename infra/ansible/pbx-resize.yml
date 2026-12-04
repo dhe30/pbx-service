@@ -8,7 +8,7 @@
 #   2. drain: dispatcher state d on every edge, wait for 0 calls (up to pbx_drain_wait_min, 45)
 #   3. PAUSE: you resize the VM in Clanode, wait until it shows Running, press Enter
 #   4. wait for SSH, check vCPUs and that the private IP is unchanged
-#   5. asterisk.conf maxcalls = vCPUs x asterisk_calls_per_vcpu (group_vars, 80), restart Asterisk +
+#   5. asterisk.conf maxcalls = vCPUs x asterisk_calls_per_vcpu (group_vars, 60), restart Asterisk +
 #      call app, wait for /health
 #   6. dispatcher state a on every edge
 # maxcalls only (no resize): -e maxcalls_apply=true drains every node whose asterisk.conf would

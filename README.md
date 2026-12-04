@@ -222,7 +222,7 @@ ansible-playbook site.yml --ask-vault-pass --limit pbx   # Asterisk + ARI app on
   puts the node back: wait longer (`-e pbx_drain_wait_min=90`) or hang the stuck one up
   (`asterisk -rx 'channel request hangup <channel>'`).
 - **Changing maxcalls** (no resize): the cap is `asterisk_calls_per_vcpu` x vCPUs
-  (`group_vars/all/main.yml`, 80). Asterisk reads it only at startup, so every node needs a drain
+  (`group_vars/all/main.yml`, 60). Asterisk reads it only at startup, so every node needs a drain
   and a restart. Change the value in `group_vars` (commit it, so a later `site.yml` doesn't put the
   old one back), then `ansible-playbook pbx-resize.yml --ask-vault-pass -e maxcalls_apply=true`,
   off-peak: one node at a time, the same guards as a resize, only nodes whose `asterisk.conf`

@@ -216,6 +216,9 @@ describe.skipIf(!rendered)('rendered configs', () => {
       for (const leg of ['carrier', 'vendor', 'staff_udp', 'staff_tls', 'staff_ws']) expect(ind).toContain(`check_route_param("leg=${leg}")`);
       expect(ind.match(/rtpengine_offer\(/g)).toHaveLength(14);   // 5 legs x 2 directions + private-network staff_udp/staff_tls x 2
     });
+    it('a re-INVITE waits up to 30 s for its first reply, not the 5 s default (2026-12-03: 408s hung up calls)', () => {
+      expect(block(kam, 'route[WITHINDLG]')).toMatch(/if \(is_method\("INVITE"\)\) \{\n\t\tt_set_fr\(0, 30000\);\n\t\}\n\troute\(RELAY\);/);
+    });
   });
 
   describe('§3 TLS phones use SRTP with SDES (RFC 4568); _sips._tcp', () => {
@@ -349,10 +352,10 @@ describe.skipIf(!rendered)('rendered configs', () => {
     it('no connected-line re-INVITEs: a mid-call re-offer let the codec flip (2026-11-14 incident)', () => {
       expect(pjsip).toMatch(/\[edge-common\]\(!\)[\s\S]*\nsend_connected_line=no\n/);
     });
-    it('overload guard is a call cap (80 per vCPU), not a load-average limit (it refused calls at half-idle CPU)', () => {
+    it('overload guard is a call cap (60 per vCPU since 2026-12-04), not a load-average limit (it refused calls at half-idle CPU)', () => {
       // render-telephony.yml renders with ansible_processor_vcpus=4.
       const conf = read('pbx-1', 'asterisk.conf');
-      expect(conf).toMatch(/^maxcalls = 320$/m);
+      expect(conf).toMatch(/^maxcalls = 240$/m);
       expect(conf).not.toMatch(/^maxload/m);
     });
     it('dialplan hands every call to Stasis with the source and SIP user from Kamailio', () => {
