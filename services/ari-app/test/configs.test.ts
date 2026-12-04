@@ -216,6 +216,9 @@ describe.skipIf(!rendered)('rendered configs', () => {
       for (const leg of ['carrier', 'vendor', 'staff_udp', 'staff_tls', 'staff_ws']) expect(ind).toContain(`check_route_param("leg=${leg}")`);
       expect(ind.match(/rtpengine_offer\(/g)).toHaveLength(14);   // 5 legs x 2 directions + private-network staff_udp/staff_tls x 2
     });
+    it('a re-INVITE waits up to 30 s for its first reply, not the 5 s default (2026-12-03: 408s hung up calls)', () => {
+      expect(block(kam, 'route[WITHINDLG]')).toMatch(/if \(is_method\("INVITE"\)\) \{\n\t\tt_set_fr\(0, 30000\);\n\t\}\n\troute\(RELAY\);/);
+    });
   });
 
   describe('§3 TLS phones use SRTP with SDES (RFC 4568); _sips._tcp', () => {

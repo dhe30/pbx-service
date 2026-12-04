@@ -1338,6 +1338,13 @@ route[WITHINDLG] {
 	if (is_method("INVITE|UPDATE") && has_body("application/sdp")) {
 		route(INDLG_SDP);
 	}
+	# A re-INVITE waits up to 30 s for the first reply (SIP's INVITE timer B is 32 s), not the 5 s
+	# fr_timer default. The far side already has our 100 Trying, so a late answer only makes the
+	# re-INVITE slow, while our 408 ended the call: on 2026-12-03 a pbx node at its call cap
+	# answered re-INVITEs after 6-7 s, and 355 calls in an hour got 408 and were hung up.
+	if (is_method("INVITE")) {
+		t_set_fr(0, 30000);
+	}
 	route(RELAY);
 }
 
