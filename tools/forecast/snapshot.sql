@@ -8,9 +8,10 @@
 BEGIN TRANSACTION READ ONLY;
 -- JIT off: cdrs row estimates are ~45x too high, so Postgres JIT-compiled this query for 4.6 of
 -- its 5 s (2026-12-03; the query itself ran in 0.4-1.3 s per hour), and the collector's runs failed
--- on that timeout. 15 s leaves room for a busy hour read from disk.
+-- on that timeout. A busy hour read from disk took 7 s, and over 15 s while Garage (same disks)
+-- was resyncing (2026-12-04; 0.9 s cached). 45 s stays under collect.py's 60 s per query.
 SET LOCAL jit = off;
-SET LOCAL statement_timeout = '15s';
+SET LOCAL statement_timeout = '45s';
 SET LOCAL TIME ZONE 'UTC';
 
 WITH
