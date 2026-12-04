@@ -6,7 +6,7 @@ import { DEFAULT_CALL_PRICING } from '@pbx/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CdrWriter } from '../../src/cdr.js';
 import { log } from '../../src/log.js';
-import { usageLockOrder, type PendingCdr } from '../../src/repo.js';
+import { Repo, usageLockOrder, type PendingCdr } from '../../src/repo.js';
 import { Account, makeHarness, nextDid, startDb, until, type Db } from '../harness/env.js';
 
 // Course spec §5 "Call records and billing":
@@ -173,6 +173,23 @@ describe('§5 CDR durability (B6)', () => {
     await w.drain();
     await w.submit(c); // crash after insert, before the spool file was deleted -> replay
     await w.drain();
+    expect(await a.cdrs()).toHaveLength(1);
+    const [u] = await db.sql<{ used: number }[]>`select included_sec_used::int as used from usage_periods where tenant_id = ${a.id}`;
+    expect(u!.used).toBe(96);
+  });
+
+  // 2026-12-03: pbx-2's batch transaction waited 19 min on the client; 3,000 legs queued behind it.
+  it('a hung batch transaction is abandoned after the timeout, its connection dropped, and the retry inserts once', async () => {
+    const a = await new Account(db.sql).create();
+    const hung = { begin: () => new Promise(() => {}) } as unknown as typeof db.sql;
+    let current = hung;
+    const pool = { sql: () => current, discard: vi.fn(() => void (current = db.sql)) };
+    const repo = new Repo(db.sql, log, pool, 50);
+    const c = leg(a, { includedAllowanceSec: 600 });
+    await expect(repo.insertCdrs([c], DEFAULT_CALL_PRICING)).rejects.toThrow(/connection dropped/);
+    expect(pool.discard).toHaveBeenCalledTimes(1);
+    await repo.insertCdrs([c], DEFAULT_CALL_PRICING); // the writer's retry, on a fresh connection
+    expect(pool.discard).toHaveBeenCalledTimes(1);
     expect(await a.cdrs()).toHaveLength(1);
     const [u] = await db.sql<{ used: number }[]>`select included_sec_used::int as used from usage_periods where tenant_id = ${a.id}`;
     expect(u!.used).toBe(96);

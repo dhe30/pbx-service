@@ -171,13 +171,14 @@ export class Uploader {
       this.log.error({ err, dir: this.spoolDir }, 'cannot read spool dir');
       return;
     }
-    await this.updateGauges(names); // every time, or the alert would go blind during a long sweep
+    // Every time, or the alert would go blind during a long sweep. Returns the upload order.
+    const ordered = await this.updateGauges(names);
     // One sweep at a time. Until 2026-12-03 each minute started another one beside those still
     // running, so slow storage got one more simultaneous upload every minute.
     if (this.sweeping) return;
     this.sweeping = true;
     try {
-      const queue = names.values(); // shared: each worker takes the next name
+      const queue = ordered.values(); // shared: each worker takes the next name
       const worker = async () => {
         for (const name of queue) await this.process(name);
       };
@@ -202,12 +203,17 @@ export class Uploader {
    * Backlog = finished recordings not uploaded yet, NOT every sidecar: recordings of calls in
    * progress are counted separately, or a busy node looks stuck while every upload succeeds.
    * Waiting time counts from the wav's last write (about when the recording ended).
+   *
+   * Returns the spooled names in upload order: voicemails first (a caller's message is invisible on
+   * the web and on *98 until it is filed), then oldest first. On 2026-12-03 a 15k backlog swept in
+   * directory order kept 1,690 voicemails waiting up to 3 h behind newer call recordings.
    */
-  private async updateGauges(names: string[]): Promise<void> {
+  private async updateGauges(names: string[]): Promise<string[]> {
     const now = Date.now();
     let waiting = 0;
     let recording = 0;
     let oldest = now;
+    const order: { name: string; voicemail: boolean; at: number }[] = [];
     for (const name of names) {
       const meta = await this.readMeta(name).catch(() => null);
       if (!meta) continue;
@@ -218,10 +224,13 @@ export class Uploader {
         waiting++;
         oldest = Math.min(oldest, wav!.mtimeMs);
       }
+      order.push({ name, voicemail: meta.kind === 'voicemail', at: Date.parse(meta.createdAt) || 0 });
     }
     metrics.uploadBacklog.set(waiting);
     metrics.recordingsInProgress.set(recording);
     metrics.uploadOldestWaiting.set(Math.max(0, Math.round((now - oldest) / 1000)));
+    order.sort((a, b) => Number(b.voicemail) - Number(a.voicemail) || a.at - b.at);
+    return order.map((o) => o.name);
   }
 
   private async process(name: string): Promise<void> {

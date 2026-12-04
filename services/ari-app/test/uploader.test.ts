@@ -57,6 +57,29 @@ describe('Uploader spool gauges', () => {
     await utimes(wav, t, t);
   }
 
+  // 2026-12-03: 1,690 voicemails waited up to 3 h behind call recordings swept in directory order.
+  it('a sweep takes voicemails first, then the oldest recordings first', async () => {
+    const at = async (name: string, kind: SpoolMeta['kind'], ageMin: number) => {
+      await spool(name, true, 60);
+      const meta = JSON.parse(await readFile(join(dir, `${name}.meta.json`), 'utf8')) as SpoolMeta;
+      await writeFile(join(dir, `${name}.meta.json`), JSON.stringify({ ...meta, kind, createdAt: new Date(Date.now() - ageMin * 60_000).toISOString() }));
+    };
+    await at('rec-new', 'recording', 1);
+    await at('vm-new', 'voicemail', 2);
+    await at('rec-old', 'recording', 120);
+    await at('vm-old', 'voicemail', 90);
+    await at('rec-mid', 'recording', 30);
+    const taken: string[] = [];
+    const real = (up as unknown as { process(n: string): Promise<void> }).process.bind(up);
+    (up as unknown as { process(n: string): Promise<void> }).process = (n: string) => {
+      taken.push(n);
+      return real(n);
+    };
+    await up.sweep();
+    expect(taken).toEqual(['vm-old', 'vm-new', 'rec-old', 'rec-mid', 'rec-new']);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
   it('counts recordings still being written as in progress, not as backlog, and leaves them', async () => {
     await spool('live-a', false, 5);
     await spool('live-b', false, 30);

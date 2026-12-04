@@ -91,11 +91,56 @@ function fwd(log: Logger, v: unknown, where: string): ForwardDestination | null 
   return r.success ? r.data : null;
 }
 
+/**
+ * A CDR batch transaction that takes longer than this is abandoned and its connection dropped.
+ * A batch normally takes milliseconds. On 2026-12-03 pbx-2's transaction sat 19 min on db-1 waiting
+ * for the rest of a query from the client (ClientRead); the writer is single-flight, so 3,000
+ * legs queued behind it until someone killed the backend.
+ */
+export const CDR_TX_TIMEOUT_MS = 30_000;
+
+/** Where CDR batches are written, and how to throw that connection away after a timeout. */
+export interface CdrPool {
+  sql(): Sql;
+  /** Close the pool's connections now; the next sql() gets a fresh one. */
+  discard(): void;
+}
+
+/**
+ * A pool of its own for CDR writes (index.ts: one connection). Dropping it is the only way to make
+ * sure an abandoned transaction can never COMMIT later: postgres.js can't destroy one connection of
+ * a shared pool. Closing the socket to the local proxy closes the backend's side too; the backend
+ * then rolls back and releases its locks.
+ */
+export function replaceablePool(make: () => Sql): CdrPool {
+  let current: Sql | null = null;
+  return {
+    sql: () => (current ??= make()),
+    discard: () => {
+      const old = current;
+      current = null;
+      void old?.end({ timeout: 0 }).catch(() => {});
+    },
+  };
+}
+
 export class Repo {
+  private readonly cdrPool: CdrPool;
+
   constructor(
     private readonly sql: Sql,
     private readonly log: Logger,
-  ) {}
+    /** Default (tests): the main pool, never discarded. */
+    cdrPool?: CdrPool,
+    private readonly cdrTxTimeoutMs = CDR_TX_TIMEOUT_MS,
+  ) {
+    this.cdrPool = cdrPool ?? { sql: () => sql, discard: () => {} };
+  }
+
+  /** Shutdown: close the CDR pool (the main pool is index.ts's). */
+  closeCdrPool(): void {
+    this.cdrPool.discard();
+  }
 
   async ping(): Promise<void> {
     await this.sql`select 1`;
@@ -266,12 +311,37 @@ export class Repo {
    * included minutes are never consumed twice. US legs consume the account's included seconds for
    * the leg's billing period under a row lock, so two pbx nodes can't both spend the same minutes.
    * The legs are processed in usageLockOrder, so every batch takes those locks in the same order.
+   *
+   * Bounded by cdrTxTimeoutMs: past it the CDR pool is dropped (the transaction rolls back) and this
+   * throws, so the writer backs off and retries the batch on a new connection. If the abandoned
+   * transaction had already sent COMMIT, the retry must see its rows, or it would spend the same
+   * included minutes again: hence the per-node advisory lock, taken first. The retry waits on it
+   * until the old transaction committed or rolled back, and only then reads `existing`.
    */
   async insertCdrs(batch: PendingCdr[], pricing: CallPricing): Promise<void> {
     if (batch.length === 0) return;
+    const sql = this.cdrPool.sql();
+    const work = this.insertCdrsTx(sql, batch, pricing);
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.cdrTxTimeoutMs);
+    });
+    try {
+      if ((await Promise.race([work, timeout])) !== 'timeout') return;
+    } finally {
+      clearTimeout(timer);
+    }
+    work.catch(() => {}); // rejects once its connection is closed; reported below
+    this.cdrPool.discard();
+    throw new Error(`CDR insert took over ${this.cdrTxTimeoutMs} ms; connection dropped`);
+  }
+
+  private async insertCdrsTx(sql: Sql, batch: PendingCdr[], pricing: CallPricing): Promise<void> {
     const ordered = usageLockOrder(batch);
+    const lockKey = `cdr-writer:${batch[0]!.pbxNode}`;
     await withRetry(() =>
-      this.sql.begin(async (tx) => {
+      sql.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
         const existing = await tx<{ id: string }[]>`select id from cdrs where id = any(${batch.map((c) => c.id)})`;
         const skip = new Set(existing.map((r) => r.id));
         const rows = [];

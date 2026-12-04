@@ -14,7 +14,7 @@ import { HoldState } from './hold-state.js';
 import { log } from './log.js';
 import { metrics } from './metrics.js';
 import { ObjectStore } from './object-store.js';
-import { Repo } from './repo.js';
+import { Repo, replaceablePool } from './repo.js';
 import { Uploader } from './uploader.js';
 
 // ARI call-control app. One instance per Asterisk node, talking to Asterisk on localhost.
@@ -32,7 +32,9 @@ const DRAIN_SEC = 30;
 async function main(): Promise<void> {
   const cfg = loadConfig();
   const sql = createDb(cfg.DATABASE_URL, { max: cfg.DB_POOL_MAX, applicationName: `ari-app@${cfg.PBX_NODE}` });
-  const repo = new Repo(sql, log.child({ mod: 'repo' }));
+  // CDR batches get one connection of their own, dropped if a batch hangs (repo.ts insertCdrs).
+  const cdrPool = replaceablePool(() => createDb(cfg.DATABASE_URL, { max: 1, applicationName: `ari-app@${cfg.PBX_NODE}/cdr` }));
+  const repo = new Repo(sql, log.child({ mod: 'repo' }), cdrPool);
   const store = new ObjectStore(cfg);
   const cache = new ConfigCache(repo, cfg.CONFIG_TTL_SEC, log.child({ mod: 'cache' }), cfg.CONFIG_STALE_WAIT_MS);
   const cdr = new CdrWriter(cfg.CDR_SPOOL_DIR, repo, async () => (await cache.getRates()).pricing, log.child({ mod: 'cdr' }), cfg.CDR_FLUSH_MS);
@@ -62,6 +64,7 @@ async function main(): Promise<void> {
       cdr.stop();
       await Promise.race([cdr.drain(), new Promise((r) => setTimeout(r, 5000))]);
       ari.close();
+      repo.closeCdrPool();
       await sql.end({ timeout: 2 });
     })().finally(() => process.exit(code));
   };
