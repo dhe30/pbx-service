@@ -23,7 +23,7 @@
 #
 # resize_vcpus: the vCPU count of the target plan (read it off Clanode's resize page). Never resize
 # two db nodes at once: each is an etcd member and a Garage replica, and two down loses both quorums
-# (Patroni then demotes the primary and every write stops). Runbook: README §2.4 "Resizing db nodes".
+# (Patroni then demotes the primary and every write stops). Runbook: docs/runbooks/operations.md "Resizing db nodes".
 - name: Resize db nodes (switchover -> nosync -> Clanode resize -> memory settings)
   hosts: db
   become: true

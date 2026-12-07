@@ -79,7 +79,7 @@ Run `npm run build` in `services/shared`.
 
 ## Deploy
 
-Live with the next ARI app rollout (pbx nodes drain one at a time, README §2.4), together with #150
+Live with the next ARI app rollout (pbx nodes drain one at a time, docs/runbooks/operations.md), together with #150
 (disk stall) and #154 (recording via snoop). Not deployed yet. After it is live, a call like the one
 above logs `forward always` instead of `forward always not applied to a transfer`.
 

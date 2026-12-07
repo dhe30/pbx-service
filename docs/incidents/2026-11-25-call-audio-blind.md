@@ -62,7 +62,7 @@ Verdicts under the new rule: ok 17,310, no_media 108, **silent_to_party 35, sile
 - `infra/ansible/call-audio.yml`: deploys only those tasks and restarts only `pbx-call-audio`.
   rtpengine is never restarted: no call is affected. (A full rtpengine role run could restart
   rtpengine, and its 20000-60000 port move is still deferred.)
-- README §2.4 "Adding a pbx node": also run `call-audio.yml`, else the new node's legs are judged
+- docs/runbooks/operations.md "Adding a pbx node": also run `call-audio.yml`, else the new node's legs are judged
   as customer legs.
 - Tests (`services/ari-app/test/call-audio.test.ts`): the media-1 record shape is `no_party_leg`
   without `--pbx-peer`, `ok` with it, and `silent_to_party` when we send the phone nothing; the

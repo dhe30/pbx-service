@@ -1,5 +1,5 @@
 # Take one edge out of the call path (or put it back) WITHOUT restarting anything, so it can be
-# resized or rebooted: README 2.4 "Resizing an edge".
+# resized or rebooted: docs/runbooks/operations.md "Resizing an edge".
 #
 #   ansible-playbook edge-drain.yml --ask-vault-pass -e drain=edge-1          # drain edge-1
 #   ansible-playbook edge-drain.yml --ask-vault-pass -e drain=none            # undo (all edges)
