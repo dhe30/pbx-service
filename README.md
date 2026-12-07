@@ -2,8 +2,9 @@
 
 A multi-tenant cloud phone system for small businesses (CSE 356 course project). A business signs
 up on our website, pays by card, buys numbers, configures call handling, and makes and takes calls
-from SIP desk phones and a browser softphone. It runs on 10 VMs, keeps working under the course's
-simulated customer load, and survives the loss of any one VM.
+from SIP desk phones and a browser softphone. It runs on 56 VMs (2 edges, 18 pbx, 30 media, 2 app,
+3 db, 1 monitoring), keeps working under the course's simulated customer load (peak 6,466
+simultaneous calls), and survives the loss of any one VM.
 
 Production: `group-4.cse356.compas.cs.stonybrook.edu` serves the website and API (HTTPS), the
 softphone (WSS), and SIP over UDP and TLS through the `_sip._udp` / `_sips._tcp` SRV records.
@@ -22,11 +23,11 @@ and architecture reference.
 
 ## 1. Project overview
 
-Phones and browsers only ever talk to two public **edge** VMs. The edges route SIP (Kamailio) and
-relay and transcode all audio (rtpengine). Calls go to private **pbx** VMs, where Asterisk handles
-the media work and a Node app decides what each call does. The API and website run on private
-**app** VMs and write configuration to Postgres. The call path reads that configuration from an
-in-memory cache, so calls don't wait on the database.
+Phones and browsers send SIP to two public **edge** VMs (Kamailio) and audio to public **media**
+VMs, which relay and transcode it (rtpengine). Calls go to private **pbx** VMs, where Asterisk
+handles the media work and a Node app decides what each call does. The API and website run on
+private **app** VMs and write configuration to Postgres. The call path reads that configuration from
+an in-memory cache, so calls don't wait on the database.
 
 ### Features
 
@@ -49,10 +50,10 @@ in-memory cache, so calls don't wait on the database.
 | Component | Technology | Runs on | Job |
 |---|---|---|---|
 | SIP proxy, registrar | Kamailio 6.0 | edge-1, edge-2 (public) | Registers phones and browsers, authenticates them, routes every SIP request, picks a pbx node |
-| Media relay | rtpengine 26.0 | edge-1, edge-2 | Relays all audio; transcodes; terminates WebRTC (ICE, DTLS-SRTP) and SRTP-SDES |
+| Media relay | rtpengine 26.0 | media-1..30 (public) | Relays all audio; transcodes; terminates WebRTC (ICE, DTLS-SRTP) and SRTP-SDES |
 | TLS front end | HAProxy 3.0 | edge-1, edge-2 | HTTPS for the website and API, WSS for the softphone |
-| Media server | Asterisk 22 | pbx-1..pbx-3 (private) | Bridges, prompts, music on hold, recording, DTMF. No call logic in its dialplan |
-| Call control | Node/TypeScript ARI app (`services/ari-app`) | pbx-1, pbx-2 | IVR, ringing, forwarding, voicemail, transfers, CDRs and rating |
+| Media server | Asterisk 22 | pbx-1..18 (private) | Bridges, prompts, music on hold, recording, DTMF. No call logic in its dialplan |
+| Call control | Node/TypeScript ARI app (`services/ari-app`) | pbx-1..18 | IVR, ringing, forwarding, voicemail, transfers, CDRs and rating |
 | API | Node/TypeScript, Fastify (`services/api`) | app-1, app-2 | Accounts, numbers, configuration, billing, CDR search, audio files. OpenAPI 3.1 at `/openapi.json` |
 | Website, softphone | React, Vite, SIP.js (`services/web`) | app-1, app-2 (nginx) | Dashboard and browser phone |
 | Database | Postgres 16, Patroni, etcd | db-1..3 | All persistent data, including Kamailio's `subscriber` table |
@@ -65,17 +66,23 @@ in-memory cache, so calls don't wait on the database.
 ```
      desk phones (UDP / TLS)      browsers (HTTPS + WSS)            course services
                |                         |                  DID provider    payment gateway
-               | SIP + RTP/SRTP          |                  (carrier SIP)   (Stripe clone)
+               | SIP                     |                  (carrier SIP)   (Stripe clone)
                v                         v                        |               ^
   +----------------------- edge-1 / edge-2 (public IPs) -------+  |               |
   |  Kamailio (registrar, routing)  <--DMQ-->  peer edge        |<-+               |
-  |  rtpengine (all media, transcoding, WebRTC)                 |                  |
   |  HAProxy :443 (HTTPS -> API / web, WSS -> Kamailio)         |                  |
-  +-------|-----------------------|-----------------------|-----+                  |
-          | SIP (dispatcher,      | RTP, PCMU only        | HTTP                   |
-          |  hash on account)     |                       v                        |
-  +-------v-----------------------v------+        +-------------------+            |
-  | pbx-1 / pbx-2: Asterisk + ARI app    |        | app-1 / app-2:    |------------+
+  +-------|------------------|----------------------------|-----+                  |
+          | SIP (dispatcher, | rtpengine commands         | HTTP                   |
+          |  round-robin)    v                            |                        |
+          |   +-----------------------------------+       |                        |
+          |   | media-1..30 (public IPs)          |       |                        |
+          |   | rtpengine: audio from phones,     |       |                        |
+          |   | browsers, carrier, vendors;       |       |                        |
+          |   | transcoding, WebRTC, SRTP         |       |                        |
+          |   +-----------------------------------+       |                        |
+          |                  | RTP, PCMU only             v                        |
+  +-------v------------------v-----------+        +-------------------+            |
+  | pbx-1..18: Asterisk + ARI app        |        | app-1 / app-2:    |------------+
   | (call logic, voicemail, recording,   |        | API + website     |--> DID provider API
   |  CDR spool, outgoing vendor legs)    |        | billing scheduler |    (buy numbers)
   +-------|------------------------------+        +---------|---------+
@@ -87,9 +94,9 @@ in-memory cache, so calls don't wait on the database.
 ```
 
 - **Incoming call:** the DID provider sends an INVITE to an edge. Kamailio looks up the number's
-  account, and rtpengine rewrites the SDP so the Asterisk side is PCMU. The dispatcher picks the
-  pbx node for that account. The ARI app sends 180 Ringing at once, then follows the number's
-  destination (IVR, ring group, extension, ...).
+  account, and rtpengine (on a media node) rewrites the SDP so the Asterisk side is PCMU. The
+  dispatcher picks a pbx node round-robin. The ARI app sends 180 Ringing at once, then follows the
+  number's destination (IVR, ring group, extension, ...).
 - **Ringing an extension:** the ARI app sends one INVITE per extension to Kamailio, which forks it
   to every registered device, each with its own media leg in rtpengine. External numbers on the
   extension get their own vendor leg. The first answer wins.
@@ -420,8 +427,10 @@ Which test covers which part of the course spec: [docs/telephony-tests.md](docs/
 
 ### 2.6 Assumptions about the cloud and course services
 
-- 10 Clanode VMs, Debian 13, each 1 vCPU / 2 GB.
-- Only the edges have public IPs, by 1:1 NAT onto the private address. The edges therefore bind
+- Clanode VMs, Debian 13. We started with 10 VMs of 1 vCPU / 2 GB and grew by measured need (§3):
+  pbx and media nodes are now mostly 8 vCPU / 16 GB, edge-1 4 vCPU. Sizes per node:
+  `infra/ansible/inventory/production.ini`.
+- Only the edges and media nodes have public IPs, by 1:1 NAT onto the private address. They bind
   the private IP and advertise the public one.
 - No floating IP. The group domain has one A record and one target per SRV record, so phones
   reach one edge. The DID provider's trunk group lists both edges.
@@ -434,179 +443,175 @@ Every assumption, with how it was checked: [docs/verify-backlog.md](docs/verify-
 
 ## 3. Scaling and load handling
 
-**Summary.**
-- **SIP:** our server answers in under 5 ms. The remaining SIP and API tail latency is mostly
-  packets lost on the platform network, which cost a full protocol retransmit timer each.
-  - Where the hop is ours, we shortened those timers.
-  - Where it isn't (replies lost on the way to one course host), we measured it and reported it.
-- **Load:** we moved the database off the call-setup path and removed per-call costs that grew
-  with load.
-- **Failures:** each silent-call cause found under real traffic was traced to one SIP/SDP
-  interaction and fixed.
-- **Still open:** transcoding CPU on 1-vCPU edges is the expected first capacity limit and hasn't
-  been load-tested on the deployed system.
+**Summary.** We launched on 10 small VMs. The course's traffic grew to a peak of 6,466
+simultaneous calls (2026-12-04), and we now run 2 edges, 18 pbx nodes and 30 media nodes. Each step
+up came from a measured limit, in this order:
+- **Media CPU** (transcoding) was the first and largest limit. rtpengine moved off the edges onto
+  dedicated media nodes that we add live (#1).
+- **pbx call capacity**, then **uneven spread across pbx nodes** (#2, #3).
+- **SIP latency** was mostly network packet loss times retransmit timers, not slow servers (#4).
+- **Shared storage** (Postgres, object store) caused our worst outages. The fix was keeping the call
+  path from waiting on it and bounding every retry loop (#5).
 
 ### 3.1 What grows with load
 
-The course grades: completed calls per minute; failed, silent or misrouted legs and failed
-registrations; p95 SIP response time (REGISTER, INVITE → first response, BYE, re-INVITE); p95
-post-dial delay; API latency; outages. Each resource grows with something different:
+The course grades completed calls per minute; failed, silent or misrouted legs and failed
+registrations; p95 SIP response time; p95 post-dial delay; API latency; outages.
 
 | Resource | Grows with | Where |
 |---|---|---|
-| SIP signaling | devices × re-registration rate, plus calls/s × devices per extension | Kamailio (edges) |
-| Media | concurrent legs × transcoding cost of each codec pair | rtpengine (edges) |
+| SIP signaling | devices × re-registration rate, plus calls/s × devices per extension | Kamailio (2 edges) |
+| Media | concurrent legs × transcoding cost of each codec pair | rtpengine (media nodes) |
 | Call control | concurrent calls, calls/s | Asterisk + one Node process per pbx node |
 | Database | calls/s (CDRs) + API requests/s + billing | one Patroni primary |
+| Object store | recorded and voicemail minutes | Garage on the db nodes |
 
-### 3.2 How we found bottlenecks
+### 3.2 How we find a bottleneck
 
-- **Before launch:** we traced every request type (REGISTER, incoming call, outgoing call,
-  re-INVITE, API write) through the design. For each step we counted database round trips,
-  blocking workers and work that grows with load. These findings are listed in §3.4.
-- **After launch:** the course's real traffic was our load test. We compared four views of the
-  same requests to find where time or audio was lost:
-  - the course dashboard's histograms;
-  - Prometheus metrics;
-  - HAProxy request timings;
-  - packet captures on the edges, plus rtpengine's per-leg packet counts.
+The course's live traffic is our load test. For a failure spike, the first question is **does the
+failure share follow our load?**
+- **It rises while a resource of ours is pinned** (CPU, a call cap, a disk): that is capacity.
+- **It rises while our load is flat or falling:** that is a per-call cause, and adding VMs won't
+  help. Example (2026-11-17): silent legs tripled at 15:30 while media CPU fell from ~73 % to
+  ~55 %. The cause was course phones answering after our 5 s no-answer timer (PR #104).
 
-  The scripts are in `loadtest/diag/`. Each investigation has a write-up in
-  [docs/incidents/](docs/incidents/).
+Tools: `loadtest/diag/` (`load-shape.py`: failure share against calls and the busiest CPU per
+15 min; `sip-codes.py`; `invite-delay.py`), Prometheus on mon-1, 24 h of decrypted SIP history on
+each edge, and rtpengine's per-leg packet counts. Every investigation has a write-up with its data
+in [docs/incidents/](docs/incidents/).
 
-### 3.3 Bottlenecks measured in production
+### 3.3 Bottlenecks and what we changed
 
-**1. SIP response time: lost packets × retransmit timers.**
+**1. Media CPU: transcoding grows with calls, so media scales out by adding nodes.**
+- *Evidence:* media CPU at each peak, while every other tier had headroom:
+
+  | Peak | Calls | Media nodes | CPU |
+  |---|---|---|---|
+  | 11-30 | ~4,050 | 10 | 77–95 % |
+  | 12-01 | ~4,600 | 13 | ~82 % |
+  | 12-04 | 6,466 | 22 | 67–88 % |
+
+- *Change:* rtpengine moved from the edges to its own VMs (8 vCPU each, kernel forwarding for
+  calls that don't transcode). New nodes join as a new rtpengine *set*, and the edges switch new
+  calls to it live (`kamcmd cfg.set_now_int pbx media_rtp N`). Each call keeps its set in its
+  Record-Route, so calls in progress never move.
+- *Why it helped:* the cost is per call, so capacity grows linearly with nodes. Adding nodes needs
+  no restart and drops no calls. We added nodes whenever peak CPU passed ~80 %, so that losing one
+  node wouldn't overload the rest.
+- *Trade-off:* a media node that dies drops its calls' audio (no session replication).
+
+**2. pbx call capacity: cap calls by measured CPU, and refuse quickly.**
 - *Evidence:*
-  - **Our tail is resends, not slow work.** In the course's histogram (2026-11-15), 2,644 of our
-    38,628 SIP transactions took 500–750 ms but only 6 took 300–500 ms. That is a UDP request
-    resent after SIP's 500 ms timer.
-  - **We answer fast, and our replies get lost.** Pairing every REGISTER in 11 h of edge capture
-    with our reply: we answer in 4.5 ms at p99, but 4.3% of our replies to the course's phone
-    simulator (130.245.136.125) never arrive. To the other course hosts, through the same socket
-    in the same hours, the loss is 0.1–0.7%.
-  - **It isn't edge-1's load.** Its kernel drop counters stayed at 0.
-  - **Private hops lose packets too, about 0.5%.** One lost rtpengine command held a re-INVITE's
-    200 OK for 1.008 s, its full timeout.
-- *Change:* hops we own retry sooner:
-  - Kamailio resends to Asterisk and the peer edge after 100 ms (it waited 500 ms);
-  - Asterisk's retransmit timer (T1) is 100 ms;
-  - rtpengine commands time out after 100 ms, with 7 tries (1 s before).
-- *Effect:*
-  - A loss on a private hop costs ~0.1 s instead of 0.5–1 s. INVITE p95 is 10–50 ms.
-  - **Open:** REGISTER p95 stays ~600 ms while the course host keeps losing replies, and its
-    REGISTERs are ~95% of our transactions. Reported to the course staff.
-  - We did not resize edge-1: nothing measured blames it, and with one public IP a resize is an
-    outage.
-- [docs/incidents/2026-11-15-latency-tail.md](docs/incidents/2026-11-15-latency-tail.md)
+  - **2026-11-15:** Asterisk's load-average limit refused hundreds of calls an hour while CPU was
+    half idle.
+  - **2026-11-23 (Monday peak):** all three pbx nodes sat at their call cap (160/100/160) from
+    12:15 UTC, giving ~150 failed calls/min with 503. CDR legs/hour were 6.7× Sunday's, with normal
+    call durations: real load, not leaked channels.
+  - Each 503 also marked the whole node inactive for 5–10 s, wasting the slots that freed up.
+- *Change:* the cap is calls per vCPU (`maxcalls` = 80 × vCPUs, from ~1 % CPU per call), with no
+  load-average limit. A 503 moves only that call to the next node; only a timeout marks a node
+  down. Nodes are added live (pbx-4/5 during that peak; now 18 × 8 vCPU).
+- *Why it helped:* the cap matches what the CPU can carry. A full node now sends calls elsewhere
+  instead of failing them.
 
-**2. API latency tail: lost SYNs and uncached DID provider lookups.**
+**3. Balance across pbx nodes: affinity cost more than it saved.**
+- *Evidence:* the dispatcher hashed on the account, so all of an account's calls share one
+  Asterisk (needed for attended transfer). At the 12-07 peak, busy accounts held pbx-4 at its
+  cap while pbx-13 carried 165 calls.
+- *Change:* round-robin (`kamcmd cfg.set_now_int pbx ds_alg 4`, live). An attended transfer whose
+  two calls are on different nodes is joined by sending the INVITE with `Replaces` to each pbx node
+  until one doesn't answer 481.
+- *Why it helped:* every node carried 355–458 calls, and p95 post-dial delay went from 430 to
+  260 ms.
+- *Trade-off:* the cross-node search uses one SIP branch per node, and Kamailio's default limit of
+  12 branches declines ~5 % of attended transfers on an 18-node cluster. The fix (31 branches)
+  waits for the next edge restart.
+
+**4. SIP response time: lost packets × retransmit timers, then blocking work before the reply.**
 - *Evidence:*
-  - **2026-11-13:** the course measured an API p99 of 3.6 s, but the API's own p99 was 0.19 s.
-    HAProxy logs showed 47 of 6,021 requests spending ~1 s connecting to an app node, which is
-    the kernel's retry after a lost SYN.
-  - **2026-11-15:** 25 of the API's 35 requests over 1 s were `GET /numbers/countries`,
-    `/regions` and `/cities` at ~1.05 s each. They called the DID provider on every request.
+  - In the course's histogram (11-15), 2,644 of 38,628 SIP transactions took 500–750 ms, but only
+    6 took 300–500 ms. That is a UDP request resent after SIP's 500 ms timer.
+  - In 11 h of edge capture, we answered REGISTER in 4.5 ms at p99. But 4.3 % of our replies to
+    the course's phone simulator never arrived, against 0.1–0.7 % to other course hosts through
+    the same socket.
+  - Private hops lose ~0.5 % too: one lost rtpengine command held a 200 OK for its full 1 s
+    timeout.
+  - At the 11-30 peak, replies Kamailio sends alone stayed ~1 ms at p99. Replies that wait on a
+    lookup or an rtpengine command first were 4–6× slower (INVITE 100 Trying p99 47 ms vs 9 ms
+    off-peak).
 - *Change:*
-  - HAProxy gives up on a connect after 250 ms and retries, the last try on the other app node.
-    It also keeps and reuses connections to the app nodes (PR #39).
-  - The three lists are cached per API process for 1 h and refreshed in the background (PR #63).
-- *Effect:*
-  - A lost SYN to an app node costs 0.25 s instead of 1–3 s.
-  - The list routes no longer wait on the provider after the first request.
-  - **Open:** the course's remaining 3–5 s requests were not slow at our HAProxy (its slowest
-    request was 2.9 s), and every provider has them, including one with no customers.
+  - Hops we own retry after 100 ms: Kamailio to Asterisk and the peer edge, Asterisk's T1, and
+    rtpengine commands. They used to wait 0.5–1 s.
+  - Every INVITE gets a stateless 100 Trying before any lookup, and a BYE is relayed before its
+    rtpengine delete.
+- *Why it helped:* a loss on a private hop costs ~0.1 s instead of 0.5–1 s. The graded first
+  response no longer waits on another server.
+- *Open:* REGISTER p95 stays ~600 ms while that course host keeps losing replies. Reported to
+  the course staff. [Write-up](docs/incidents/2026-11-15-latency-tail.md).
 
-**3. Silent and failed legs** (graded as failures). Each was found by comparing what each side
-sent (rtpengine packet counts per direction, edge captures), reproduced, then fixed.
-- **Codec switched mid-call.** After the answer, Asterisk sent a caller-ID update (re-INVITE).
-  rtpengine turned it into a 5-codec offer to the phone, and at the phone's next 30 s refresh we
-  switched codec while it kept PCMU. Fix: `send_connected_line=no`. Trade-off: no mid-call
-  caller-ID update. [Write-up](docs/incidents/2026-11-14-codec-flip.md).
-- **TLS phones silent (1 of 5 calls).** A phone answering with crypto suite tag 1 matched nothing,
-  because rtpengine numbers its own offered suites and puts `AES_CM_128_HMAC_SHA1_80` 7th. Fix:
-  offer only the two `AES_CM_128` suites.
-- **G.723 phones silent (3 of 3 such answers).** A G.723 answer with an `fmtp` line plus DTMF made
-  rtpengine 26.0.1 send Asterisk an answer with no audio codec. Fix: `reuse-codecs` on exactly
-  those answers. [Write-up](docs/incidents/2026-11-15-g723-dtmf-answer.md).
-- **Phones that never rang.** INVITEs to UDP phones were 1,602–1,609 bytes, above the edges'
-  1,450-byte path MTU, so they were fragmented, and NATs that drop fragments lost them. Fix:
-  ~220 bytes fewer headers.
-- **Misrouted legs** in the first customer's call records: the caller's own number was rung back
-  when it was also listed as the extension's external number, and blocked calls were recorded
-  twice. Both fixed. [Write-up](docs/incidents/2026-11-13-first-customer.md).
-- *Effect:* silent legs are now caught automatically by the per-call audio record and the codec
-  quality test (§2.5).
+**5. Shared storage: a slow dependency must not stop the call path or every replica.**
+- *Evidence:*
+  - **11-25:** platform disk stalls on db-1 (the primary) made COMMITs take 20–84 s. Both API nodes
+    failed `/ready`, because it checked the DB, so HAProxy had no API server left. ARI apps waited
+    on the slow DB to reload account settings, with no time limit, and every pbx node answered
+    408 at once.
+  - **11-26:** the object store's disks filled. Every pbx node retried every recording, and the
+    uploader started a new sweep while old ones still ran. Garage's memory grew until db-2/db-3
+    thrashed, etcd lost quorum, and Patroni demoted the primary: **no database for 13 minutes**.
+  - **12-03:** Garage, capped too low to cache its metadata, lost quorum again, and the upload
+    backlog reached 15k.
+- *Change:*
+  - The API's health check skips shared dependencies (`/ready?deps=0`).
+  - A call waits at most 500 ms for a settings reload, then uses the cached copy.
+  - Patroni `failsafe_mode`: an etcd outage no longer demotes a primary that reaches every member.
+  - Uploader: one sweep at a time, at most 4 uploads per node, voicemail first.
+  - Garage: bigger Volumes, memory caps sized to its metadata, 7-day recording retention.
+- *Why it helped:* a slow dependency now delays recordings and CDRs instead of failing calls or
+  the whole API. Unbounded retries had turned a full disk into a database outage.
+- [db-commit-stalls](docs/incidents/2026-11-25-db-commit-stalls.md),
+  [db-double-failover](docs/incidents/2026-11-26-db-double-failover.md).
 
-**4. Post-dial delay: account cache reload.**
-- *Evidence:* the synthetic call's first call each minute got 180 Ringing after 156 ms, and a
-  call seconds later after 12 ms. An account's cached configuration expired after 30 s, and the
-  next call waited for 9 queries to the primary. A small business rarely calls twice within
-  30 s, so almost every call paid this.
-- *Change:* configurations of accounts active in the last 10 minutes are reloaded in the
-  background every 15 s.
-- *Effect:* ~150 ms less post-dial delay, with the same 30 s freshness bound (so a paid account
-  is still unblocked within the required minute).
-
-**5. Database replicas wasting CPU.**
-- *Evidence:* with almost no load, the replicas used ~31% CPU (the leader 9%). Patroni's
-  replication connection to its own Postgres was refused 17 times a second, each time logging a
-  traceback.
-- *Change:* one `pg_hba` rule, applied by reload.
-- *Effect:* 6–11% CPU. That CPU goes back to the reads the replicas serve (SIP authentication).
-
-**6. Password hashing.**
-- *Evidence:* with the library's default argon2id settings, one API process did ~28 hashes/s,
-  with p95 1.1 s at 32 concurrent logins (`loadtest/api/argon2-bench.mjs`). The limit was
-  memory, so a bigger thread pool didn't help.
-- *Change:* OWASP's minimum argon2id settings (19 MiB, 2 passes). Old hashes still verify.
-- *Effect:* ~160 hashes/s, p95 0.2 s. Measured on a 16-vCPU dev machine, not yet on an app VM.
+Silent legs found under load (codec changes mid-call, SRTP suite numbering, G.723 answers,
+fragmented INVITEs) were per-call SIP/SDP bugs, not capacity. Each is in
+[docs/incidents/](docs/incidents/).
 
 ### 3.4 Bottlenecks removed before launch (request-path analysis)
 
-Most are pinned by a test (`services/ari-app/test/`, rendered-config checks), so a later edit
-can't quietly undo them.
+We traced each request type through the design, counting DB round trips, blocking workers and
+work that grows with load. Tests pin each fix (`services/ari-app/test/`, rendered-config checks).
 
 | Bottleneck | Change | Why it helps |
 |---|---|---|
-| Every REGISTER wrote to the DB primary, and Kamailio's workers block during each query. Registrations grow with devices, not calls | Registrations in Kamailio memory, replicated between edges (DMQ). Authentication reads go to replicas | REGISTER never touches the primary, and a 10–30 s primary failover no longer stops SIP |
-| Several DB queries before answering a call, and 3 row writes per call | 180 Ringing before any lookup. Configuration from a per-node cache. CDRs spooled to local disk and inserted in batches after hangup | No DB round trip during call setup. A DB outage delays CDRs but loses none |
-| Every ARI event was offered to every active call: cost grew with calls² | Events indexed by channel; parallel originate for simultaneous ring | O(1) work per event |
-| Round-robin dispatch put an account's two calls on different Asterisks, which breaks attended transfer | Dispatcher hashes on the account id | An account's calls share one node; failover follows the hash order |
-| Flood protection (pike) would block the course's simulators, which send a lot from few IPs | Course ranges bypass pike | Simulated load isn't dropped; internet scanners still are |
+| Every REGISTER wrote to the DB primary while a Kamailio worker blocked | Registrations in Kamailio memory, replicated between edges (DMQ); auth reads from replicas | REGISTER never touches the primary, and a primary failover doesn't stop SIP |
+| DB queries before answering a call; 3 row writes per call | 180 Ringing first; settings from a per-node cache; CDRs spooled locally and inserted in batches after hangup | No DB round trip in call setup; a DB outage delays CDRs but loses none |
+| Every ARI event offered to every active call (cost grew with calls²) | Events indexed by channel | O(1) work per event |
 
 ### 3.5 How the parts affect each other
 
-- **Media vs. signaling:** rtpengine and Kamailio share each edge's single vCPU, so a transcoding
-  spike would slow SIP responses.
-  - Kernel forwarding takes plain relaying off the CPU.
-  - The carrier and the US vendor use PCMU, so their legs don't transcode.
-  - A `media` inventory group can move rtpengine to its own VMs.
+- **Media vs. signaling:** they shared each edge's CPU until rtpengine moved to media nodes. Now a
+  transcoding spike can't slow SIP replies. Kamailio still waits on rtpengine commands (#4), so
+  media CPU still shows up in INVITE latency.
 - **Calls vs. database:** CDR inserts, the API and billing all write to one primary. The call path
-  only reads from its cache and writes after hangup, so heavy API use or a failover slows CDR
-  inserts, not calls.
-- **CDR writes vs. search:** `cdrs` is insert-only with indexes for partial-number search. The
-  batch flush interval trades how fast a call shows up in search against transactions on the
-  primary.
-- **Billing vs. calls:**
-  - Rating happens at hangup from an in-memory rate deck, so billing only sums rows.
-  - The weekly billing scheduler runs in every API process. Each unit of work is claimed with
-    `FOR UPDATE SKIP LOCKED`, so the nodes split work with no leader and no double charges.
-- **Affinity vs. balance:** hashing on the account keeps transfers working but puts a large
-  account on one pbx node. `pbx_active_calls` per node shows whether that becomes a problem.
+  reads its cache and writes only after hangup, so a slow primary delays CDRs (and search results),
+  not calls.
+- **Object store vs. database:** Garage shares the db nodes' disks and memory. #5 showed a storage
+  problem becoming a database outage through etcd.
+- **CDR writes vs. search:** `cdrs` is insert-only, with indexes for partial-number search. The
+  batch interval trades how soon a call shows up in search against transactions on the primary.
+- **Billing vs. calls:** calls are rated at hangup from an in-memory rate deck, so billing only sums
+  rows. The weekly scheduler runs in every API process, and `FOR UPDATE SKIP LOCKED` splits the work
+  with no leader and no double charges.
+- **Affinity vs. balance:** account hashing kept transfers simple but overloaded single nodes (#3).
 
 ### 3.6 Trade-offs and open limits
 
-- **No load ramp on the deployed system yet.** We expect transcoding CPU on the 1-vCPU edges to be
-  the first limit, and plan to resize the edges or add `media` nodes when measurements show it.
-  Every VM is on the smallest plan to keep cost down.
-- **Losing an edge drops the calls whose audio it carries:** there is no floating IP to move
-  rtpengine sessions. Phones registered through the domain also need a manual DNS change (one
-  SRV target); carrier calls fail over through the trunk group.
-- **Registrations live only in memory.** If both edges restart at once, phones must re-register,
-  so edges are always deployed one at a time.
-- **All writes go to one Postgres primary.** Partitioning `cdrs` and serving search from replicas
-  are the next steps.
+- **A failed media node or edge drops the audio of its calls in progress.** There is no rtpengine
+  session replication or floating IP. New calls go to the other nodes.
+- **Phones reach one edge.** The domain's SRV records have one target each, so moving phones
+  needs a DNS change. Carrier calls fail over through the trunk group.
+- **Registrations live only in memory.** Edges are always restarted one at a time.
+- **All writes go to one Postgres primary, and Garage shares its VMs.** Next steps: move Garage to
+  its own VMs, partition `cdrs`, and serve search from replicas.
 - **The kill-a-VM-under-load chaos drills (CLAUDE.md §16) have not been run.**
 
 ---
@@ -615,13 +620,13 @@ can't quietly undo them.
 
 | Area | Decision | Reason |
 |---|---|---|
-| Stack | Kamailio + rtpengine + Asterisk with call logic in a Node ARI app; Ansible, no Kubernetes | Each tool does what it is built for. Call logic in TypeScript is testable without telephony hardware. For 10 VMs, Ansible is simpler than an orchestrator |
+| Stack | Kamailio + rtpengine + Asterisk with call logic in a Node ARI app; Ansible, no Kubernetes | Each tool does what it is built for. Call logic in TypeScript is testable without telephony hardware. For ~56 VMs in six fixed roles, Ansible is simpler than an orchestrator |
 | Registrar | Kamailio, not Asterisk. Registrations in memory, replicated with DMQ, with a Path header naming the edge that holds the phone's connection | Any pbx node reaches any phone by sending to Kamailio. Registrations stay off the database |
 | Media and codecs | rtpengine anchors every call. The Asterisk side is always PCMU; phones, carriers and vendors are offered all five codecs; browsers get PCMU | Asterisk needs decoded audio for prompts, recording and voicemail, and lacks free G.723.1/Opus support. Transcoding happens in one scalable place, and browser legs never transcode |
 | WebRTC and TLS phones | rtpengine terminates DTLS-SRTP and SRTP-SDES; Kamailio serves TLS on 5061 with the same Let's Encrypt certificate as HAProxy | Asterisk nodes stay private, with no TURN server or public IPs |
-| Load balancing | SIP: Kamailio dispatcher hashing on the account, failover on 500/503/timeout. HTTP: HAProxy on each edge, health check on `/ready`, retry on another node. Carrier: trunk group with both edges | Transfers need an account's calls on one Asterisk. Rolling deploys cause no failed requests |
-| Concurrency | One Node process per pbx node, in-memory call state, indexed event bus. If the app is down, Asterisk answers 503 and Kamailio tries the other node | Single-threaded state per call is simple; a crash loses only that node's calls in progress |
-| Caching | Per-node account snapshot, invalidated by Postgres `NOTIFY`, 30 s maximum age, refreshed in the background for active accounts. DID → account cache in Kamailio. DID provider lists cached in the API | No database round trip on call setup (§3.3 #4, §3.4) |
+| Load balancing | SIP: Kamailio dispatcher, round-robin over the pbx nodes, failover on 503/timeout; an attended transfer across nodes is joined with `Replaces`. Media: rtpengine sets hashed on Call-ID, new nodes added as a new set. HTTP: HAProxy on each edge, health check on `/ready?deps=0`, retry on another node. Carrier: trunk group with both edges | Even load per node (hashing on the account overloaded single nodes, §3.3 #3). Nodes join and drain without moving calls in progress. Rolling deploys cause no failed requests |
+| Concurrency | One Node process per pbx node, in-memory call state, indexed event bus. If the app is down, Asterisk answers 503 and Kamailio tries the next node | Single-threaded state per call is simple; a crash loses only that node's calls in progress |
+| Caching | Per-node account snapshot, invalidated by Postgres `NOTIFY`, 30 s maximum age, refreshed in the background for active accounts. DID → account cache in Kamailio. DID provider lists cached in the API | No database round trip on call setup (§3.4) |
 | Queuing | CDRs: local spool, then batched idempotent inserts. Recordings and voicemail: local spool, then upload to the object store | A database or object-store outage delays writes but loses nothing |
 | Data storage | Postgres + Patroni + etcd on 3 nodes; each client reaches the primary through a local HAProxy on `127.0.0.1`. Garage with 3 copies on the same nodes | Node's and Kamailio's Postgres drivers handle multi-host failover poorly; a local proxy adds no single point of failure |
 | CDRs, rating, billing | One insert-only row per leg, rated at hangup by longest prefix with 30/6 increments. Every external leg (forward, simultaneous ring, transfer) is its own charged CDR. Prices have database `CHECK` ceilings | Matches the spec's per-leg CDR fields. The ceilings make an overcharge impossible even after a bad config change |
@@ -704,7 +709,7 @@ Detailed reasoning: [docs/spec-transition.md](docs/spec-transition.md) (telephon
 | Course dashboard shows high SIP or API latency | `loadtest/diag/`: `sip-retransmits.py` on an edge capture, `haproxy-slow.py`, `api-routes.sh` (usage in each file header) |
 | Failures rise with load: our capacity, or something per call? | `loadtest/diag/`: `load-shape.py` on mon-1 (per 15 min: calls/min, % per outcome, silent legs, peak calls per pbx node, busiest CPU; a flat failure share = per-call cause, a rising one with a pinned VM = capacity), `sip-codes.py` on an edge (final replies by method and code; 487 is normal, look at 408/480/5xx), `invite-delay.py` on an edge (first reply time of our INVITEs to phones: clusters at 0.5/1.5/3.5/7.5 s = lost packets, spread out = slow phones). All read-only; usage in each file header |
 | A failure or ticket at a known time: what did that call do? | On the pbx node: `journalctl -u pbx-ari-app -o cat \| grep '"msg":"call ended"'`. Each line has the call's SIP Call-ID (`sip`, the same id as in edge captures and `/var/log/pbx/call-audio.jsonl`) and its ordered route trace (`trace.steps`: route targets, business hours with local time, IVR digits, forwarding, ring results, transfers, voicemail) |
-| What SIP did a phone, the carrier or a vendor exchange with us (any transport, TLS and browsers included)? | Each edge keeps 12 h of SIP history in `/var/log/pbx/sipdump` (hourly pcaps, decrypted; capped at 10 GB by the hourly `pbx-sipdump-prune` timer, oldest hours go first). `loadtest/diag/remote.sh edge-1 py loadtest/diag/sip-history.py --dir /var/log/pbx/sipdump --since 10:55 --until 11:00 --match <number or SIP user>` (also `--call-id`, `--method`, `--failed`, `--full`; usage in its header). On a live edge the window is capped at 2 h and the script caps its own memory (300 MB); for longer windows copy the pcaps off the edge first: a full-day scan once froze edge-1 for 11 minutes |
+| What SIP did a phone, the carrier or a vendor exchange with us (any transport, TLS and browsers included)? | Each edge keeps 24 h of SIP history in `/var/log/pbx/sipdump` (hourly pcaps, decrypted; capped at 10 GB, 26 GB on edge-1, by the hourly `pbx-sipdump-prune` timer, oldest hours go first). `loadtest/diag/remote.sh edge-1 py loadtest/diag/sip-history.py --dir /var/log/pbx/sipdump --since 10:55 --until 11:00 --match <number or SIP user>` (also `--call-id`, `--method`, `--failed`, `--full`; usage in its header). On a live edge the window is capped at 2 h and the script caps its own memory (300 MB); for longer windows copy the pcaps off the edge first: a full-day scan once froze edge-1 for 11 minutes |
 | Stale types after changing `services/shared` | `npm run build -w @pbx/shared` |
 
 Other tools: `sngrep` (SIP call flow on an edge), `kamcmd dispatcher.list`,
@@ -714,8 +719,8 @@ Other tools: `sngrep` (SIP call flow on an edge), `kamcmd dispatcher.list`,
 
 - Telephony assumptions still unchecked on the VMs (12 items, e.g. rtpengine kernel forwarding,
   ARI transfer event fields, Asterisk and rtpengine metrics endpoints): [docs/verify-backlog.md](docs/verify-backlog.md).
-- Load ramp and chaos drills on the deployed system (§3.6).
-- REGISTER replies lost toward one course host (§3.3 #1), reported to the course staff.
+- Chaos drills on the deployed system (§3.6).
+- REGISTER replies lost toward one course host (§3.3 #4), reported to the course staff.
 - No rtpengine session failover and one DNS target for phones (§3.6).
 - API: no login rate limiting; JWTs can't be revoked before they expire; SIP passwords are stored
   in plaintext so the softphone can fetch them (course-scope decision); no password change route.
