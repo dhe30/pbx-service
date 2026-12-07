@@ -118,6 +118,9 @@ rtpengine_media_ips: "{{ groups.get('media', []) | map('extract', hostvars, 'pri
 # restarted at 12:26 / 12:32 with sets 4 and 5: media-1..22; calls tagged ;rs=4 finish on set 4,
 # retire it after 2 h).
 rtpengine_media_new_calls: 5
+# How the edges pick a pbx node for a new call after a Kamailio restart (kamailio.cfg.j2 pbx.ds_alg,
+# a live switch: kamcmd cfg.set_now_int pbx ds_alg 4|7). 7 = hash on the account id; 4 = round-robin.
+pbx_dispatch_alg: 7
 # Other edges, as seen from this host (empty for a single edge).
 edge_peer_ips: "{{ groups['edge'] | map('extract', hostvars, 'private_ip') | reject('equalto', private_ip) | list }}"
 # Where the public listeners bind. Same as public_ip unless the provider NATs the public IP
