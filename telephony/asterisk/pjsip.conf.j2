@@ -68,7 +68,7 @@ allow_transfer=yes
 ; (docs/incidents/2026-11-14-codec-flip.md). The caller ID in the initial INVITE is unaffected.
 send_connected_line=no
 
-{# Edge drain (edge-drain.yml, README 2.4 "Resizing an edge"): a drained edge's trunks send NEW
+{# Edge drain (edge-drain.yml, docs/runbooks/operations.md "Resizing an edge"): a drained edge's trunks send NEW
     requests (staff rings, vendor legs) to the first edge that is not drained, so the edge can be
     powered off without failed originates. `identify` keeps matching the drained edge's own IP: the
     calls in progress that it Record-Routes still send their in-dialog requests from there.

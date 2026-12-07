@@ -59,7 +59,7 @@
   serial: "{{ pbx_batch | default(1) | int }}"
   max_fail_percentage: 0
   # Restarts that would drop calls are deferred to pbx-rollout.yml, which drains the node first
-  # (and skips the drain when only reloadable configs changed). README 2.4.
+  # (and skips the drain when only reloadable configs changed). docs/runbooks/operations.md.
   vars:
     pbx_defer_restarts: true
   roles: [asterisk, ari_app]

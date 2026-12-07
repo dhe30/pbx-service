@@ -651,7 +651,7 @@ describe.skipIf(!rendered)('rendered configs', () => {
 // stays the edges (calls already anchored there), sets 1..N = generations of the media group (host
 // var rtp_sets; the test inventory has set 1 = media-1/2 and set 2 = media-1..3), a live switch
 // decides which set NEW calls use, and each call's set rides in its Record-Route (;rs=N).
-// README 2.4, V-T18, V-T25.
+// docs/runbooks/operations.md, V-T18, V-T25.
 const RM = join(import.meta.dirname, '../../../telephony/tests/.rendered-media');
 const renderedMedia = existsSync(join(RM, 'edge-1', 'kamailio.cfg'));
 

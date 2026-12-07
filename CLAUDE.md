@@ -282,8 +282,8 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
   switch for NEW calls (`kamcmd cfg.set_now_int pbx media_rtp N|0`, restart value
   rtpengine_media_new_calls), and each call's set in its Record-Route (;rs=N). Adding a media node
   to a live system = a NEW set (host var rtp_sets, 2026-11-25; set 1's member list never changes
-  while calls use it: README §2.4 "Adding a node to a live media group", V-T25). Draining one node:
-  `kamcmd rtpengine.enable ... 0` + rtpengine_allow_op (calls in progress stay; V-T24). Runbook: README §2.4
+  while calls use it: docs/runbooks/operations.md "Adding a node to a live media group", V-T25). Draining one node:
+  `kamcmd rtpengine.enable ... 0` + rtpengine_allow_op (calls in progress stay; V-T24). Runbook: docs/runbooks/operations.md
   "Adding media nodes"; V-T18/V-T19. Without a media group the configs render exactly as before.
   Decision (2026-10-27): keep WebRTC
   termination in rtpengine, NOT Asterisk (webrtc=yes would need public IPs/TURN for pbx nodes for
@@ -325,7 +325,7 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
 - ari.conf: user pbxapp, password from vault. http.conf: bind 127.0.0.1:8088 only.
 - rtp.conf: rtpstart=10000, rtpend=20000 (private network only).
 - asterisk.conf maxcalls = `asterisk_calls_per_vcpu` (group_vars, 80) x vCPUs (`asterisk_maxcalls`;
-  change it with `pbx-resize.yml -e maxcalls_apply=true`, README §2.4), NO maxload: above the cap Asterisk
+  change it with `pbx-resize.yml -e maxcalls_apply=true`, docs/runbooks/operations.md), NO maxload: above the cap Asterisk
   answers new calls 503 and Kamailio tries the other pbx node. The load-average limit (0.95, then
   2 x vCPUs) refused hundreds of calls an hour at half-idle CPU on 2026-11-15. ~1 % CPU per call
   (proxy_media) + ~10 % base per vCPU.
@@ -466,7 +466,7 @@ node_exporter 9100 and other exporters.
   Asterisk configs are reloaded live (asterisk_reload_commands). If a restart is pending: dispatcher
   state DISABLED (`d`, not `i`: with ds_probing_mode=1 the OPTIONS pings re-activate an inactive
   node) on every edge, wait for 0 calls (pbx_drain_wait_min), restart, /health, re-enable (`a`).
-  Options and failure handling: README §2.4. V-T17. Pending restarts are also written to
+  Options and failure handling: docs/runbooks/operations.md. V-T17. Pending restarts are also written to
   /var/lib/pbx-restart-pending on the node (survive an interrupted run; cleared after a healthy
   restart), and the rollout refuses to drain a node when no other pbx node is in service.
 - Rebuild a dead node: recreate VM with StackScript -> update inventory -> run playbook for that

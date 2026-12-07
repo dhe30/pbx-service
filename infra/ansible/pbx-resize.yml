@@ -15,7 +15,7 @@
 # change (steps 1-2), then 5-6. Asterisk reads maxcalls only at startup, so a restart is needed.
 # A failure after the drain but before anything changed puts the node back; after the resize (or
 # a failed restart) the node is left DRAINED (state d) for a human.
-# Runbook (when, order, rollback): README §2.4 "Resizing pbx nodes".
+# Runbook (when, order, rollback): docs/runbooks/operations.md "Resizing pbx nodes".
 #
 #   ansible-playbook pbx-resize.yml --ask-vault-pass --limit pbx-1 -e resize_vcpus=8
 #   ansible-playbook pbx-resize.yml --ask-vault-pass --limit pbx-1:pbx-2:pbx-3 -e resize_vcpus=8
@@ -67,7 +67,7 @@
               Now, in Clanode (https://clanode.compas.cs.stonybrook.edu/linodes):
                 {{ inventory_hostname }} -> Resize -> the plan with {{ resize_vcpus }} vCPUs -> Resize.
               Wait until it shows Running again, then press Enter here.
-              (Ctrl+C then A aborts; the node stays drained, see README 2.4 for putting it back.)
+              (Ctrl+C then A aborts; the node stays drained, see docs/runbooks/operations.md for putting it back.)
 
         - name: Resized (from here a failure leaves the node drained)
           ansible.builtin.set_fact:
