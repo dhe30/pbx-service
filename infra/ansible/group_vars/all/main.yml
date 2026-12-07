@@ -117,7 +117,18 @@ rtpengine_media_ips: "{{ groups.get('media', []) | map('extract', hostvars, 'pri
 # 5 since 2026-12-02 (switched live on edge-2 ~12:37 UTC and edge-1 shortly after, once both edges had
 # restarted at 12:26 / 12:32 with sets 4 and 5: media-1..22; calls tagged ;rs=4 finish on set 4,
 # retire it after 2 h).
-rtpengine_media_new_calls: 5
+# 6 since 2026-12-07 (switched live at 13:55:34 UTC on both edges, after edge-1 13:46 and edge-2 13:52
+# restarted with sets 5 and 6: media-1..30; calls tagged ;rs=5 finish on set 5, retire it after 2 h).
+rtpengine_media_new_calls: 6
+# How the edges pick a pbx node for a new call after a Kamailio restart (kamailio.cfg.j2 pbx.ds_alg,
+# a live switch: kamcmd cfg.set_now_int pbx ds_alg 4|7). 7 = hash on the account id; 4 = round-robin.
+# 4 since 2026-12-07 13:55:34 UTC (both edges, live): with 7, busy accounts pinned pbx-4 at its cap
+# while pbx-13 had 165 calls; with 4, 355-458 calls on every node of 18 and p95 PDD 430 -> 260 ms.
+# Cost: attended transfers cross nodes, and route[TO_PBX_REPLACES] tries the nodes one per branch, so
+# tm's max_branches (12, core default) is reached before node 13+ ("maximum number of branches
+# exceeded"): ~5 % of attended transfers declined (7 of ~135 per 10 min). Raise max_branches (31) at
+# the next Kamailio restart.
+pbx_dispatch_alg: 4
 # Other edges, as seen from this host (empty for a single edge).
 edge_peer_ips: "{{ groups['edge'] | map('extract', hostvars, 'private_ip') | reject('equalto', private_ip) | list }}"
 # Where the public listeners bind. Same as public_ip unless the provider NATs the public IP

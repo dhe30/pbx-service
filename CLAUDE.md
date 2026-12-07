@@ -260,6 +260,10 @@ route[SEND_PUBLIC] forces the public socket for new requests to the internet (20
   out); read-only DB connect timeout 8 s (2 s made edge-1's startup loop 7 times).
 - UDP receive buffers 4 MB (net.core.rmem_default + maxbuffer, roles/kamailio/tasks/udp-buffers.yml):
   208 KB overflowed on :5070 (DMQ + Asterisk) at the 2026-11-24 peak.
+- Edge stalls (2026-12-07): a CPU-starved edge (steal + TLS reconnect waves) drops :5070 traffic, and
+  ds_mark_dst on timeout then marks EVERY pbx node inactive -> "no pbx node available". Live relief:
+  infra/ansible/scripts/pbx-ds-watchdog.sh; pbx node choice is the live switch pbx.ds_alg (4 = round
+  robin, 7 = account hash). docs/incidents/2026-12-07-peak-edge1-stalls.md.
 
 ---------------------------------------------------------------------------------------------
 ## 8. rtpengine

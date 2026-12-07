@@ -2,6 +2,12 @@
 Description=Garage S3-compatible object store
 After=network-online.target
 Wants=network-online.target
+{% if garage_volume_data_dir | length > 0 %}
+# Start only once the Volume is mounted (fstab has nofail): without it Garage would see an empty
+# data dir and start writing new blocks onto the root disk. Was a hand-made drop-in
+# (garage.service.d/10-data2-mount.conf) on all db nodes since 2026-12-04.
+RequiresMountsFor={{ garage_volume_data_dir }}
+{% endif %}
 
 [Service]
 User=garage

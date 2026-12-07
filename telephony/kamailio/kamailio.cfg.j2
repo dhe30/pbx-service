@@ -186,6 +186,15 @@ tcp_keepalive=yes
 
 server_header="Server: pbx-edge"
 user_agent_header="User-Agent: pbx-edge"
+
+# Live switch (cfg_rpc): how NEW calls pick a pbx node (the PBX_SELECT route).
+#   7 = hash on the account (all of an account's calls on one node; uneven when accounts differ a lot)
+#   4 = round-robin over the nodes in service (even spread; an attended transfer whose consult call
+#       is on another node is joined by the TO_PBX_REPLACES route, since 2026-11-30)
+# (Names without brackets on purpose: the config tests find a route by its "route[NAME]" text.)
+#   kamcmd cfg.get pbx ds_alg               kamcmd cfg.set_now_int pbx ds_alg 4
+# The value below is what a restart starts with (group_vars pbx_dispatch_alg).
+pbx.ds_alg = {{ pbx_dispatch_alg | int }} desc "pbx node choice for new calls: 7 = hash on the account, 4 = round-robin"
 {% if MEDIA %}
 
 # Live switch (cfg_rpc): rtpengine set for NEW calls, 0 = edges, {{ media_set_ids | join('/') }} = media sets.
@@ -728,13 +737,15 @@ route[REGISTRAR] {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Pick a pbx node: hash on the account so all of its calls share one Asterisk (B5); round-robin
-# when the account is unknown. ds_next_dst() fails over in hash order.
+# Pick a pbx node with the live switch pbx.ds_alg: 7 = hash on the account so all of its calls
+# share one Asterisk (B5), 4 = round-robin. Round-robin also when the account is unknown, or the
+# switch holds anything but 7. ds_next_dst() fails over in list order.
 # ---------------------------------------------------------------------------------------------
 route[PBX_SELECT] {
 	$avp(dshash) = $var(tenant);
-	$var(alg) = 7;
-	if ($var(tenant) == "" || $var(tenant) == $null) $var(alg) = 4;
+	$var(alg) = 4;
+	$var(dsa) = $sel(cfg_get.pbx.ds_alg);
+	if ($var(dsa) == 7 && $var(tenant) != "" && $var(tenant) != $null) $var(alg) = 7;
 	if (!ds_select_dst("1", "$var(alg)")) {
 		xlog("L_ERR", "no pbx node available for $rU\n");
 		send_reply("503", "Service Unavailable");
