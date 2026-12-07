@@ -52,7 +52,7 @@
 # Each NEW call gets its set from the live switch pbx.media_rtp and remembers it in its
 # Record-Route (;rs=N); in-dialog requests, replies and failure routes use the call's own set
 # ($avp(rtpset), modparam setid_avp). Switch on both edges at once:
-# kamcmd cfg.set_now_int pbx media_rtp N (back to the edges: 0). README 2.4, V-T18, V-T25.
+# kamcmd cfg.set_now_int pbx media_rtp N (back to the edges: 0). docs/runbooks/operations.md, V-T18, V-T25.
 {% endif %}
 
 ####### Defines ########

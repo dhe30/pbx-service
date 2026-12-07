@@ -1,5 +1,5 @@
 #!/bin/sh
-# Is this edge drained? Run ON the edge being drained (README 2.4 "Resizing an edge"):
+# Is this edge drained? Run ON the edge being drained (docs/runbooks/operations.md "Resizing an edge"):
 #   wsl.exe -e bash loadtest/diag/remote.sh edge-1 sh loadtest/diag/edge-drain-watch.sh [minutes] [interval_s]
 # Every interval (default 30 s, for at most `minutes`, default 10) prints the SIP requests per second
 # by method (Kamailio core stats: cheap, no capture) and the open TLS / HTTPS / WS connections.

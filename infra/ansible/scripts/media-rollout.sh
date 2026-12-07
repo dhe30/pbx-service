@@ -2,7 +2,7 @@
 # Restart rtpengine on media nodes ONE AT A TIME without dropping calls (role rtpengine records a
 # pending restart instead of restarting: handlers/main.yml). Per node:
 #   1. disable it on BOTH edges (kamcmd rtpengine.enable <url> 0): new calls go to the other nodes,
-#      its calls in progress keep using it (rtpengine_allow_op, README 2.4 "Draining one media node")
+#      its calls in progress keep using it (rtpengine_allow_op, docs/runbooks/operations.md "Draining one media node")
 #   2. wait until its sessions reach 0 (rtpengine_sessions{type="own"} on :2225/metrics)
 #   3. restart rtpengine, check it answers, clear the pending marker
 #   4. enable it again on both edges, wait until it takes new sessions, then the next node
