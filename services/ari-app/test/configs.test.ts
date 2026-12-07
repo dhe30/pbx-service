@@ -290,6 +290,8 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(f).toMatch(/t_check_status\("481\|503"\)/);
       expect(f).toMatch(/ds_next_dst\(\)/);
       expect(f).not.toMatch(/ds_mark_dst/);
+      // One branch per pbx node tried: tm's default of 12 stopped before node 13 of 18 (2026-12-07).
+      expect(kam).toMatch(/^max_branches=31$/m);
       // Its BYE has no rtpengine session to delete.
       const dlg = block(kam, 'route[WITHINDLG]');
       expect(dlg).toMatch(/if \(check_route_param\("leg=pbx"\)\) \{\n\t\troute\(RELAY\);\n\t\}\n\tif \(is_method\("BYE"\)\) \{/);

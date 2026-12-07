@@ -125,9 +125,9 @@ rtpengine_media_new_calls: 6
 # 4 since 2026-12-07 13:55:34 UTC (both edges, live): with 7, busy accounts pinned pbx-4 at its cap
 # while pbx-13 had 165 calls; with 4, 355-458 calls on every node of 18 and p95 PDD 430 -> 260 ms.
 # Cost: attended transfers cross nodes, and route[TO_PBX_REPLACES] tries the nodes one per branch, so
-# tm's max_branches (12, core default) is reached before node 13+ ("maximum number of branches
-# exceeded"): ~5 % of attended transfers declined (7 of ~135 per 10 min). Raise max_branches (31) at
-# the next Kamailio restart.
+# tm's max_branches (12, core default) was reached before node 13+ ("maximum number of branches
+# exceeded"): ~5 % of attended transfers declined (7 of ~135 per 10 min). kamailio.cfg.j2 sets
+# max_branches 31 (kamailio_max_branches) since 2026-12-07; takes effect at a Kamailio restart.
 pbx_dispatch_alg: 4
 # Other edges, as seen from this host (empty for a single edge).
 edge_peer_ips: "{{ groups['edge'] | map('extract', hostvars, 'private_ip') | reject('equalto', private_ip) | list }}"

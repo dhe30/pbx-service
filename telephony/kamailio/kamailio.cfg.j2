@@ -146,6 +146,11 @@ tls_max_connections={{ kamailio_tcp_max_connections | default(16384) }}
 # value (roles/kamailio/tasks/udp-buffers.yml): 208 KB overflowed at the 2026-11-24 peak, mostly on
 # the internal socket (DMQ + Asterisk).
 maxbuffer={{ kamailio_udp_rcvbuf | default(4194304) }}
+# Branches per transaction (core default 12, limit 31). An attended transfer whose consult call is
+# on another pbx node tries the nodes one branch each (route TO_PBX_REPLACES), so with more than
+# 12 pbx nodes the dialog on node 13+ was never reached ("maximum number of branches exceeded",
+# ~5/min with 18 nodes and round-robin, 2026-12-07). Also bounds the parallel fork to devices.
+max_branches={{ kamailio_max_branches | default(31) }}
 
 # Pick the outgoing socket by routing table when the public address is its own interface.
 mhomed=1
