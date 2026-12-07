@@ -462,11 +462,16 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(rtp).toMatch(/^table = 0$/m);
       expect(rtp).toMatch(/^num-threads = 4$/m);
     });
-    it('B5: dispatcher hashes on the account (alg 7) so an account stays on one pbx node', () => {
+    it('B5: live switch pbx.ds_alg: 7 hashes on the account (an account stays on one pbx node), 4 = round-robin (2026-12-07)', () => {
       expect(kam).toMatch(/modparam\("dispatcher", "hash_pvar", "\$avp\(dshash\)"\)/);
       expect(kam).toMatch(/modparam\("auth_db", "load_credentials", "\$avp\(tenant\)=tenant_id"\)/);
+      // Restart value from group_vars pbx_dispatch_alg; changed live with kamcmd cfg.set_now_int pbx ds_alg.
+      expect(kam).toMatch(/^pbx\.ds_alg = [47] desc /m);
       const sel = block(kam, 'route[PBX_SELECT]');
-      expect(sel).toMatch(/\$var\(alg\) = 7;/);
+      expect(sel).toContain('$var(alg) = 4;');
+      expect(sel).toContain('$var(dsa) = $sel(cfg_get.pbx.ds_alg);');
+      // Hash only when switched to 7 AND the account is known (else round-robin, as before).
+      expect(sel).toMatch(/if \(\$var\(dsa\) == 7 && \$var\(tenant\) != "" && \$var\(tenant\) != \$null\) \$var\(alg\) = 7;/);
       expect(sel).toMatch(/ds_select_dst\("1", "\$var\(alg\)"\)/);
       const carrier = block(kam, 'route[FROM_CARRIER]');
       expect(carrier).toMatch(/sql_query\("ro", "select tenant_id from public\.kamailio_did_tenant/);
@@ -680,7 +685,7 @@ describe.skipIf(!renderedMedia || !rendered)('rendered configs with media nodes'
     expect(kam).toMatch(/one set per GENERATION of the media group \(set 1: 2 nodes, set 2: 3 nodes\)/);
   });
 
-  it('a live switch; after a restart it starts at group_vars rtpengine_media_new_calls (2 since 2026-11-25)', () => {
+  it('a live switch; after a restart it starts at rtpengine_media_new_calls (pinned to 2 for this layout in tests/render-vars.yml)', () => {
     expect(kam).toMatch(/^loadmodule "cfg_rpc\.so"$/m);
     expect(kam).toMatch(/^pbx\.media_rtp = 2 desc /m);
     const sn = block(kam, 'route[RTP_SET_NEW]');
