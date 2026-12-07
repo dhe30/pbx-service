@@ -12,6 +12,11 @@ export interface Behavior {
   /** End unanswered with this Q.850 cause after failAfterMs (17 busy, 20 not registered, 21 declined, 34/38 failure). */
   failCause?: number;
   failAfterMs?: number;
+  /**
+   * The first N originates to this user end at once with failCause (default 127, what Asterisk
+   * reports when Kamailio's INVITE-with-Replaces search found no node); later ones behave as scripted.
+   */
+  failFirst?: number;
   /** Ring until the app gives up (default when nothing is scripted). */
 }
 
@@ -77,6 +82,8 @@ export class FakeAsterisk implements Ari {
 
   /** Per SIP user (all of an extension's devices, as Kamailio forks to them) and per external number. */
   readonly sip = new Map<string, Behavior>();
+  /** Originates per scripted user / number so far (Behavior.failFirst). */
+  private readonly originateCounts = new Map<string, number>();
   readonly external = new Map<string, Behavior>();
   /** Trunks whose originates fail immediately (an edge is down). */
   readonly deadTrunks = new Set<string>();
@@ -341,7 +348,12 @@ export class FakeAsterisk implements Ari {
     this.originates.push({ ...opts, target });
     const c = this.newChannel({ id: opts.channelId, endpoint: opts.endpoint, callerId: opts.callerId ?? null, name: opts.endpoint });
     const b = (target.kind === 'sip' ? this.sip.get(target.user) : this.external.get(target.number)) ?? {};
-    if (b.answerAfterMs !== undefined) {
+    const key = target.kind === 'sip' ? target.user : target.number;
+    const n = (this.originateCounts.get(key) ?? 0) + 1;
+    this.originateCounts.set(key, n);
+    if (b.failFirst !== undefined && n <= b.failFirst) {
+      c.timers.push(setTimeout(() => this.destroy(c.id, b.failCause ?? 127), b.failAfterMs ?? 1));
+    } else if (b.answerAfterMs !== undefined) {
       c.timers.push(
         setTimeout(() => {
           if (!this.channels.has(c.id)) return;

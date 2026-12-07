@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { REPLACES_ROUNDS } from '../../src/conversation.js';
 import { Account, makeHarness, nextDid, sleep, startDb, until, type CdrRow, type Db } from '../harness/env.js';
 
 // Course spec §3 "Hold and transfer (blind and attended) from desk phones and the softphone."
@@ -452,6 +453,62 @@ describe('§3 Attended transfer', () => {
       [false, 'internal', '102', 'answered'],
     ]);
     expect(rows[0]!.did).toBe(did);
+    expect(h.ctx.conversations.size).toBe(0);
+    expect(h.ctx.bus.size).toBe(0);
+  });
+
+  // Live 2026-12-07 (round-robin dispatch, 18 pbx nodes): each INVITE with Replaces reaches only 12
+  // nodes (tm max_branches) from a round-robin start, and ~1 in 3 attempts missed the consult call;
+  // one attempt per edge declined 11 % of cross-node attended transfers ("extension N heard nothing
+  // after the transfer"). Fast failures are retried for up to REPLACES_ROUNDS rounds over the edges.
+  it('INVITE with Replaces not taken on the first attempts (node out of reach): retried, the caller joins the consult call', async () => {
+    const { h, a, caller, agent } = await connectedCall();
+    h.ari.sip.set('pbx-replaces', { failFirst: 3, answerAfterMs: 5 });
+    h.ari.hold(agent);
+    await until(() => h.ari.channels.get(caller)!.moh);
+    const before = h.ari.legsTo(a.ext['102']!.sip).length;
+    h.ari.referAttendedRemote(agent, '102', 'consult-on-pbx15@phone');
+    await until(() => h.ari.originates.filter((o) => o.endpoint.includes('pbx-replaces')).length === 4, 2000, 'fourth INVITE with Replaces');
+    const sent = h.ari.originates.filter((o) => o.endpoint.includes('pbx-replaces'));
+    // edge-a, edge-b, edge-a, edge-b: alternating trunks, the same Replaces each time
+    const trunks = h.ctx.cfg.TRUNKS;
+    expect(sent.map((o) => o.endpoint)).toEqual([0, 1, 2, 3].map((i) => `PJSIP/pbx-replaces@${trunks[i % trunks.length]}`));
+    expect(new Set(sent.map((o) => o.variables?.['PJSIP_HEADER(add,Replaces)']))).toEqual(
+      new Set(['consult-on-pbx15@phone;to-tag=tt1;from-tag=ft1']),
+    );
+    const leg = sent[3]!.channelId!;
+    await until(() => h.ari.peerOf(caller) === leg, 2000, 'caller bridged with the Replaces leg');
+    await until(() => !h.ari.channels.has(agent), 2000, 'transferring phone dropped');
+    expect(h.ari.transferProgressLog).toContainEqual({ channelId: agent, state: 'channel_answered' });
+    expect(h.ari.transferProgressLog).not.toContainEqual({ channelId: agent, state: 'channel_declined' });
+    expect(h.ari.legsTo(a.ext['102']!.sip)).toHaveLength(before);
+    expect(h.logs.filter((l) => l.msg === 'INVITE with Replaces not taken')).toHaveLength(3);
+    await sleep(20);
+    h.ari.remoteHangup(leg);
+    await until(() => !h.ari.channels.has(caller));
+    await h.settle();
+    expect(h.ctx.conversations.size).toBe(0);
+    expect(h.ctx.bus.size).toBe(0);
+  });
+
+  it('INVITE with Replaces fails fast on every attempt: REPLACES_ROUNDS rounds over the edges, then declined', async () => {
+    const { h, a, caller, agent } = await connectedCall();
+    h.ari.sip.set('pbx-replaces', { failFirst: 100 });
+    h.ari.hold(agent);
+    await until(() => h.ari.channels.get(caller)!.moh);
+    const before = h.ari.legsTo(a.ext['102']!.sip).length;
+    h.ari.referAttendedRemote(agent, '102');
+    await until(() => h.ari.transferProgressLog.some((p) => p.channelId === agent), 2000, 'transfer declined');
+    expect(h.ari.transferProgressLog).toContainEqual({ channelId: agent, state: 'channel_declined' });
+    expect(h.ari.originates.filter((o) => o.endpoint.includes('pbx-replaces'))).toHaveLength(REPLACES_ROUNDS * h.ctx.cfg.TRUNKS.length);
+    expect(h.ari.legsTo(a.ext['102']!.sip)).toHaveLength(before);
+    expect(h.ari.peerOf(caller)).toBe(agent);
+    expect(h.ari.channels.get(caller)!.moh).toBe(true);
+    h.ari.unhold(agent);
+    await until(() => !h.ari.channels.get(caller)!.moh);
+    h.ari.remoteHangup(caller);
+    await until(() => !h.ari.channels.has(agent));
+    await h.settle();
     expect(h.ctx.conversations.size).toBe(0);
     expect(h.ctx.bus.size).toBe(0);
   });

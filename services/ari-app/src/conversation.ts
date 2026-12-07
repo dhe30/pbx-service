@@ -75,6 +75,17 @@ export const REPLACES_HEADER_VAR = 'PJSIP_HEADER(add,Replaces)';
 /** How long the other node has to take it (Kamailio tries each node, ~ms each; 2 s for a dead one). */
 const REPLACES_TIMEOUT_SEC = 8;
 /**
+ * Rounds over the edge trunks for one INVITE with Replaces. One round was not enough with 18 pbx
+ * nodes (2026-12-07, docs/incidents/2026-12-07-baseline-failures.md): Kamailio's search stops at
+ * tm's max_branches (12, core default) and starts at the round-robin node, so each attempt reaches
+ * only 12 of the nodes and missed the consult call ~1 in 3 times; 11 % of cross-node attended
+ * transfers were declined after edge-a and edge-b ("extension N heard nothing after the transfer",
+ * ~1.7/min at the peak). Each attempt starts at another node, so 3 rounds (6 attempts, ~100-200 ms
+ * each) leave ~0.1 %. Rounds after the first follow only attempts that FAILED: after a timeout (a
+ * node that holds the dialog but doesn't answer) no new round starts.
+ */
+export const REPLACES_ROUNDS = 3;
+/**
  * Attended transfer: after we report the transfer's progress (transfer_progress), wait for
  * Asterisk's progress notify to finish before the phone's consult leg (and the transferring leg)
  * are hung up. At most this long; normally milliseconds.
@@ -442,11 +453,13 @@ export class Conversation {
   /**
    * INVITE with Replaces toward the pbx node that has the consult call (Kamailio route
    * TO_PBX_REPLACES tries each node; 481 = not this one). Resolves with our answered leg, or null
-   * when no node took it in time. Each trunk (edge) is tried once.
+   * when no node took it in time. The trunks (edges) are tried in turn, up to REPLACES_ROUNDS times
+   * each while attempts fail fast (each one is offered to up to 12 nodes, from another start node).
    */
   private async inviteReplaces(rep: ReplacesRef, remaining: string): Promise<string | null> {
     const { ctx, s } = this;
-    for (const trunk of ctx.cfg.TRUNKS) {
+    const attempts = Array.from({ length: REPLACES_ROUNDS }, () => ctx.cfg.TRUNKS).flat();
+    for (const [i, trunk] of attempts.entries()) {
       const leg = randomUUID();
       const sub = ctx.bus.subscribe(onChannel(leg, 'StasisStart', 'ChannelDestroyed'));
       try {
@@ -464,9 +477,15 @@ export class Conversation {
           },
         });
         const ev = await sub.next({ timeoutMs: ms(ctx, REPLACES_TIMEOUT_SEC) });
-        if (ev?.type === 'StasisStart') return leg;
-        s.log.warn({ trunk, leg, cause: ev?.type === 'ChannelDestroyed' ? ev.cause : 'timeout' }, 'INVITE with Replaces not taken');
+        if (ev?.type === 'StasisStart') {
+          if (i > 0) s.log.info({ trunk, leg, attempt: i + 1 }, 'INVITE with Replaces taken on a retry');
+          return leg;
+        }
+        s.log.warn({ trunk, leg, attempt: i + 1, cause: ev?.type === 'ChannelDestroyed' ? ev.cause : 'timeout' }, 'INVITE with Replaces not taken');
         await ctx.ari.hangupQuietly(leg).catch(() => {});
+        // Timed out (a node that holds the dialog but doesn't answer): finish the first round over
+        // the edges, as before, but don't start another.
+        if (!ev && i >= ctx.cfg.TRUNKS.length - 1) return null;
       } catch (err) {
         s.log.warn({ err, trunk }, 'INVITE with Replaces: originate failed');
       } finally {
