@@ -462,6 +462,12 @@ describe.skipIf(!rendered)('rendered configs', () => {
       expect(rtp).toMatch(/^table = 0$/m);
       expect(rtp).toMatch(/^num-threads = 4$/m);
     });
+    it('max_branches 31: the INVITE-with-Replaces search can reach every pbx node (2026-12-07)', () => {
+      // Core default 12 < 18 pbx nodes: route[TO_PBX_REPLACES] (one branch per node) stopped early.
+      expect(kam).toMatch(/^max_branches=31$/m);
+      const rep = block(kam, 'failure_route[PBX_REPLACES_NEXT]');
+      expect(rep).toContain('ds_next_dst()');
+    });
     it('B5: live switch pbx.ds_alg: 7 hashes on the account (an account stays on one pbx node), 4 = round-robin (2026-12-07)', () => {
       expect(kam).toMatch(/modparam\("dispatcher", "hash_pvar", "\$avp\(dshash\)"\)/);
       expect(kam).toMatch(/modparam\("auth_db", "load_credentials", "\$avp\(tenant\)=tenant_id"\)/);

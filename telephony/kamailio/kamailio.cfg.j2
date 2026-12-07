@@ -139,6 +139,12 @@ fork=yes
 # more (registrations are in memory), so these mostly absorb bursts (B1).
 children={{ kamailio_children | default(16) }}
 tcp_children={{ kamailio_tcp_children | default(16) }}
+# Branches per transaction (core default 12, at most 31). The TO_PBX_REPLACES route offers an attended
+# transfer's INVITE with Replaces to the pbx nodes one branch each (ds_next_dst): with 18 nodes the
+# search stopped at node 12 ("add_uac(): maximum number of branches exceeded", ~400/h at the
+# 2026-12-07 peak) and ~1 in 3 attempts missed the node with the consult call
+# (docs/incidents/2026-12-07-baseline-failures.md). Also bounds TO_DEVICES' parallel fork.
+max_branches={{ kamailio_max_branches | default(31) }}
 tcp_max_connections={{ kamailio_tcp_max_connections | default(16384) }}
 tls_max_connections={{ kamailio_tcp_max_connections | default(16384) }}
 # UDP receive buffer: upper bound for Kamailio's auto-probing of SO_RCVBUF (default 256 KB). The
