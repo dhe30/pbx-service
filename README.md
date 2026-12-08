@@ -454,6 +454,7 @@ Detailed reasoning: [docs/spec-transition.md](docs/spec-transition.md) (telephon
 | [docs/billing-flows.md](docs/billing-flows.md) | work on purchases, invoices or past due |
 | [docs/cloud-deploy.md](docs/cloud-deploy.md) | deploy or rebuild VMs |
 | [docs/telephony-tests.md](docs/telephony-tests.md) | add or look for tests |
+| [docs/monitoring.md](docs/monitoring.md) | add an alert or check, or need backups and restore |
 | [docs/verify-backlog.md](docs/verify-backlog.md) | rely on or check an assumption about the platform or course services |
 | [docs/incidents/](docs/incidents/) | want what production traffic revealed, with evidence |
 
@@ -567,8 +568,11 @@ it ([docs/spec-transition.md](docs/spec-transition.md)) and reset the plan to ma
 
 **Muhammad Fahad Babar** (`muhammadfahadbabar-byte`): database and observability
 - *Responsibilities:* data tier and monitoring roles (`etcd`, `postgres_patroni`, `db_local_proxy`,
-  `objectstore`, `monitoring`, `backups`); after launch also pricing, the forecast tool and
-  call-path fixes.
+  `objectstore`, `monitoring`, `backups`); after launch also pricing, vendor and DID balances,
+  production deploys, the forecast tool and call-path fixes.
+- *Coordination:* set our prices against the other groups' published price lists; kept the bank,
+  DID provider and PSTN vendor balances topped up; deployed many releases and new nodes to
+  production (pbx rollouts, edges, media nodes, app and db nodes), mostly off-peak.
 - *Major contributions:*
   - the highly available data tier: etcd, Patroni + Postgres 16, local proxies, 3-node Garage (#9);
   - monitoring, alerting, nightly backups with restore test, synthetic call and codec quality test
@@ -579,9 +583,9 @@ it ([docs/spec-transition.md](docs/spec-transition.md)) and reset the plan to ma
   #96, #109, #110, #114, #116–#118, #149, #155, #164, #168, #170, #172, #177, #184, #189, #201,
   #215–#217; call fixes (transfers, forwarding, recording, voicemail, ringing, Asterisk patch
   0002) #42, #79, #81, #86, #115, #130, #138, #139, #154, #169, #175, #176, #182, #190, #209–#212,
-  #222; media and edge fixes #51, #127, #129, #140, #173, #178–#181, #214, #223; capacity #99, #100,
-  #202–#205; reliability and ops #39, #47, #50, #54, #85, #91, #97, #98, #113, #128, #132, #141,
-  #145, #147, #157, #167, #171, #174, #206, #208, #213.
+  #222; media and edge fixes #51, #127, #129, #140, #173, #178–#181, #214, #223, #227; capacity
+  #99, #100, #202–#205; reliability and ops #39, #47, #50, #54, #85, #91, #97, #98, #113, #128, #132,
+  #141, #145, #147, #157, #167, #171, #174, #206, #208, #213.
 
 ### 6.3 Communication and division of work
 
@@ -600,7 +604,7 @@ it ([docs/spec-transition.md](docs/spec-transition.md)) and reset the plan to ma
 
 ### 6.4 Progress tracking and milestones
 
-- **Pull requests:** every change went through a PR into `main` (222 merged, #1–#223, by 2026-12-04).
+- **Pull requests:** every change went through a PR into `main` (225 merged, #1–#227, by 2026-12-07).
 - **Assumptions:** the verification backlog tracked each open assumption with its evidence.
 - **Deadlines:** we put the four tracks ahead of Ansible configuration, documentation and the API
   contract, and split large shared tasks such as production testing between members.
@@ -615,11 +619,14 @@ it ([docs/spec-transition.md](docs/spec-transition.md)) and reset the plan to ma
 | 5 | API complete (media, voicemail, call history, numbers, billing) | 11/10 | 11/11 |
 | 6 | Frontend complete | 11/11 | 11/12 |
 | 7 | First full cloud deployment on 10 VMs | 11/12 | 11/12 |
-| 8 | pbx deploys drain by themselves; media moved to dedicated media nodes | — | 11/15 |
-| 9 | Prepaid billing with automatic top-ups | — | 11/17 |
-| 10 | Peak prep: pbx-4/5, pbx nodes resized to 8 vCPU, db resize playbook | — | 11/24 |
-| 11 | Asterisk heap-corruption crashes fixed | — | 11/30 |
-| 12 | Current size: 14 pbx and 22 media nodes | — | 12/01 |
+| 8 | Monitoring, alerts to Discord, nightly backups with restore test | — | 11/12 |
+| 9 | Synthetic call every minute and codec quality test | — | 11/14 |
+| 10 | pbx deploys drain by themselves; media moved to dedicated media nodes | — | 11/15 |
+| 11 | Prepaid billing with automatic top-ups | — | 11/17 |
+| 12 | Peak prep: pbx-4/5, pbx nodes resized to 8 vCPU, db resize playbook | — | 11/24 |
+| 13 | Cash and growth forecast tool | — | 11/25 |
+| 14 | Asterisk heap-corruption crashes fixed | — | 11/30 |
+| 15 | Current size: 14 pbx and 22 media nodes | — | 12/01 |
 
 From 11/13 on, live customer traffic set the work. Each problem it revealed got a written
-investigation in [docs/incidents/](docs/incidents/) and a fix PR (#32–#223).
+investigation in [docs/incidents/](docs/incidents/) and a fix PR (#32–#227).
